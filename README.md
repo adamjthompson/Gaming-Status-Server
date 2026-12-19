@@ -20,6 +20,10 @@ Home Assistant Container or Core users can run it with Docker: see [docker-compo
 - **Tests:** `pip install -r gaming_status_server/server/requirements.txt pytest pytest-aiohttp`, then `python -m pytest` (Python 3.13).
 - **Protocol:** [PROTOCOL.md](PROTOCOL.md) describes what clients send. [scripts/try_client.py](scripts/try_client.py) is a working client, handy for testing a tunnel before the Agent supports the Server.
 
+## Security
+
+To report a security problem, see [SECURITY.md](SECURITY.md). Please don't open a public issue for it.
+
 ## License
 
 MIT. See [LICENSE.md](LICENSE.md).

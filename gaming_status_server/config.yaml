@@ -1,5 +1,5 @@
 name: Gaming Status Server
-version: "0.2.0"
+version: "0.2.1"
 slug: gaming_status_server
 description: Remote game tracking for Gaming Status
 url: https://github.com/adamjthompson/Gaming-Status-Server
@@ -27,10 +27,12 @@ services:
 options:
   invite_hours: 24
   approve_new_devices: false
+  proxy_header: cloudflare
   log_level: info
 schema:
   # The address remote devices use, such as https://gaming.example.com.
   public_url: url?
   invite_hours: int(1,168)
   approve_new_devices: bool
+  proxy_header: list(cloudflare|x_forwarded_for|none)
   log_level: list(debug|info|warning|error)

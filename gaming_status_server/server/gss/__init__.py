@@ -2,7 +2,7 @@
 
 # Keep in step with `version` in gaming_status_server/config.yaml
 # (a test in tests/test_admin_app.py checks).
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 # The Agent protocol version (see PROTOCOL.md). Bump only for changes an
 # older client can't handle.

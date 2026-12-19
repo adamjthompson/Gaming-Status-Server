@@ -22,6 +22,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from . import PROTOCOL_VERSION, __version__
 from .broker import Broker, BrokerSession, Will
 from .store import Device, Store
+from .ratelimit import PendingLimiter, busy_response
 from .throttle import Throttle
 from .topics import check_publish, topic_allowed
 
@@ -81,7 +82,8 @@ class Session:
 
 class Relay:
     def __init__(self, store: Store, broker: Broker, clock: Callable[[], float] = time.time,
-                 monotonic: Callable[[], float] = time.monotonic, sleep=asyncio.sleep):
+                 monotonic: Callable[[], float] = time.monotonic, sleep=asyncio.sleep,
+                 pending: PendingLimiter | None = None):
         self._store = store
         self._broker = broker
         self._clock = clock
@@ -90,6 +92,7 @@ class Relay:
         self._sessions: dict[str, Session] = {}
         # Kept across reconnects, so reconnecting doesn't reset a device's limit.
         self._throttles: dict[str, Throttle] = {}
+        self.pending = pending or PendingLimiter()
 
     def online(self, device_id: str) -> bool:
         return device_id in self._sessions
@@ -98,19 +101,33 @@ class Relay:
         """Whether Home Assistant already has a sensor for this profile."""
         return await self._broker.sensor_exists(profile)
 
-    async def handle(self, request: web.Request) -> web.WebSocketResponse:
+    async def handle(self, request: web.Request, address: str = "") -> web.StreamResponse:
+        # Connections that haven't said hello yet are limited per address and
+        # overall, so idle unauthenticated connections can't pile up.
+        if not self.pending.acquire(address):
+            return busy_response()
+        try:
+            ws, device, hello, will = await self._admit(request)
+        finally:
+            self.pending.release(address)
+        if device is None:
+            return ws
+        return await self._run(ws, device, hello, will)
+
+    async def _admit(self, request: web.Request):
+        """Read and check the hello. The device is None if it was refused."""
         ws = web.WebSocketResponse(heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE)
         await ws.prepare(request)
         try:
             hello = await self._read_hello(ws)
         except ProtocolError as err:
             await self._fail(ws, err.code, str(err), CLOSE_PROTOCOL)
-            return ws
+            return ws, None, None, None
         except asyncio.TimeoutError:
             await ws.close(code=CLOSE_PROTOCOL, message=b"no hello")
-            return ws
+            return ws, None, None, None
         if hello is None:
-            return ws
+            return ws, None, None, None
 
         token = hello.get("token")
         auth = request.headers.get("Authorization", "")
@@ -119,17 +136,20 @@ class Relay:
         device = self._store.authenticate(token)
         if device is None:
             await self._fail(ws, "unauthorized", "This device isn't paired with the Server, or was revoked. Pair it again with a new invite.", CLOSE_UNAUTHORIZED)
-            return ws
+            return ws, None, None, None
         if not device.approved:
             await self._fail(ws, "pending_approval", "Waiting for the Server's owner to approve this device.", CLOSE_PENDING_APPROVAL)
-            return ws
+            return ws, None, None, None
 
         try:
             will = self._parse_will(device, hello.get("will"))
         except ProtocolError as err:
             await self._fail(ws, err.code, str(err), CLOSE_PROTOCOL)
-            return ws
+            return ws, None, None, None
 
+        return ws, device, hello, will
+
+    async def _run(self, ws: web.WebSocketResponse, device: Device, hello: dict, will: Will | None) -> web.WebSocketResponse:
         await self._replace_existing(device.id)
         session = Session(device, ws)
         self._sessions[device.id] = session

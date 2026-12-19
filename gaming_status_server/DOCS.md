@@ -33,6 +33,7 @@ Each invite works once and only for a limited time. An invite's code and link ar
 | **Public URL** | The address remote devices use, such as `https://gaming.example.com`. Invite links and QR codes are built from it. Without it, invites show only a code. |
 | **Invite lifetime** | Hours an invite works before it expires (1–168, default 24). |
 | **Approve new devices** | A newly paired device waits until you approve it in the web UI before it can report. |
+| **Visitor address header** | How the Server finds each visitor's real address behind your tunnel, for limiting wrong invite codes. `cloudflare` (the default) for a Cloudflare Tunnel; `x_forwarded_for` for Tailscale Funnel or a reverse proxy such as nginx, Caddy, or Traefik; `none` if nothing is in front of the Server. With the wrong setting, every visitor can look like the same address, or a visitor can pretend to be many. |
 | **Log level** | How much the app writes to its log. |
 
 ## Devices
@@ -58,10 +59,12 @@ The web UI lists every paired device with its status:
 - **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, turn on **Approve new devices** or let it expire.
 - A device can't take over a sensor Home Assistant already has unless the invite named it, or you approve it.
 - Devices can't add links or pictures to what Home Assistant shows, and each device has limits on message size, sending speed, and how much it stores on your broker.
+- Connections that haven't identified themselves yet are limited, per address and overall, and dropped after 10 seconds, so idle connections can't tie the Server up.
+- To report a security problem, see [SECURITY.md](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/SECURITY.md). Please don't open a public issue for it.
 
 ## Without the Home Assistant app store (Container or Core)
 
-Run the Server with Docker Compose: copy [docker-compose.example.yml](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/docker-compose.example.yml) next to this repository's `gaming_status_server` folder, fill in your MQTT broker and public URL, and start it. The file includes an optional Cloudflare Tunnel service.
+Run the Server with Docker Compose: copy [docker-compose.example.yml](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/docker-compose.example.yml) next to this repository's `gaming_status_server` folder, fill in your MQTT broker and public URL, and start it. The file includes an optional Cloudflare Tunnel service. Its version is pinned, so updating it is your choice: the file says how.
 
 The web UI is at `http://localhost:8097` on the computer running it. It has no login of its own, so by default it only answers on that computer. To open it from another device, follow the comments in the file and set `ADMIN_PASSWORD`.
 

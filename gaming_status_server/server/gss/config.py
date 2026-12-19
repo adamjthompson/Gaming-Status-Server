@@ -53,6 +53,9 @@ class Settings:
     # (under the app, where only the ingress proxy can connect).
     admin_allowed_hosts: tuple[str, ...] | None = ()
     admin_password: str | None = None
+    # Which header names a visitor's address behind the tunnel or proxy
+    # (see public_app.client_address).
+    proxy_header: str = "cloudflare"
 
 
 def parse_public_url(value: object) -> str | None:
@@ -72,6 +75,13 @@ def _clamp_hours(value: object) -> int:
     except (TypeError, ValueError):
         return 24
     return min(168, max(1, hours))
+
+
+def _proxy_header(value: object) -> str:
+    text = str(value or "cloudflare").strip().lower().replace("-", "_")
+    if text not in ("cloudflare", "x_forwarded_for", "none"):
+        raise ConfigError("PROXY_HEADER must be cloudflare, x_forwarded_for, or none.")
+    return text
 
 
 def _truthy(value: object) -> bool:
@@ -117,6 +127,7 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
             invite_hours=_clamp_hours(options.get("invite_hours", 24)),
             approve_new_devices=bool(options.get("approve_new_devices", False)),
             log_level=str(options.get("log_level", "info")),
+            proxy_header=_proxy_header(options.get("proxy_header")),
             admin_allowed_clients=(INGRESS_PROXY,),
             admin_allowed_hosts=None,
         )
@@ -138,6 +149,7 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
         invite_hours=_clamp_hours(env.get("INVITE_HOURS", 24)),
         approve_new_devices=_truthy(env.get("APPROVE_NEW_DEVICES", "")),
         log_level=env.get("LOG_LEVEL", "info"),
+        proxy_header=_proxy_header(env.get("PROXY_HEADER")),
         public_port=int(env.get("PUBLIC_PORT") or PUBLIC_PORT),
         admin_port=int(env.get("ADMIN_PORT") or ADMIN_PORT),
         admin_allowed_clients=_split(env.get("ADMIN_ALLOWED_CLIENTS")),

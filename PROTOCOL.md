@@ -52,6 +52,7 @@ Tell the user it's waiting for approval, and keep the token.
 | 409 | `profile_in_use` | Another active device reports as this profile. |
 | 409 | `profile_mismatch` | The invite names a device (`sensor.gsa_<profile>`), and this device reports as another one. The invite isn't used up: show the message, which names the expected sensor, and let the user change the device name and try again. |
 | 429 | `too_many_attempts` | Too many wrong codes. Wait for `Retry-After` seconds. |
+| 503 | `busy` | Too many unfinished requests from this address or overall. Wait for `Retry-After` seconds, then try again. |
 | 415 / 400 | `bad_request` | Not a JSON object. |
 
 ## The WebSocket
@@ -60,7 +61,7 @@ Connect to `wss://<server>/api/v1/agent` (`ws://` for `http://` servers). All me
 
 ### Hello and welcome
 
-The first message must be `hello`, within 10 seconds:
+The first message must be `hello`, within 10 seconds. Connections that haven't sent it are limited per address and overall: past the limit, the upgrade is refused with HTTP 503 and `Retry-After`. Treat that like network trouble and retry with backoff.
 
 ```json
 {

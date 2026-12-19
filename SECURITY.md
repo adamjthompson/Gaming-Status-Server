@@ -1,0 +1,28 @@
+# Security policy
+
+## Reporting a problem
+
+Please report security problems privately, through GitHub: open the
+[Security tab](https://github.com/adamjthompson/Gaming-Status-Server/security)
+and choose **Report a vulnerability**. Don't open a public issue, pull request,
+or discussion for it.
+
+Include what you found, how to reproduce it, and which version you used.
+Reports are handled on a best-effort basis. Once a fix is released, the
+advisory is published, with credit to you unless you'd rather not.
+
+## Supported versions
+
+Only the latest release gets fixes. Update before reporting, if you can.
+
+## What's in scope
+
+- The public port (8765): pairing, invite codes, the device WebSocket, and the
+  rules on which topics and payloads a device may send.
+- The web UI (port 8097), including its login under Docker Compose.
+- How invite codes and device keys are made and stored.
+- The app image and the Docker Compose example.
+
+Not in scope: problems in Home Assistant, your MQTT broker, Cloudflare, or
+Tailscale themselves, and setups that go against the documentation, such as
+putting the web UI on the internet.

@@ -32,7 +32,9 @@ async def run() -> None:
     store = Store(settings.data_dir / "server.db")
     relay = Relay(store, MqttBroker(settings.mqtt))
 
-    public = web.AppRunner(create_public_app(store, relay, lambda: settings.approve_new_devices))
+    public = web.AppRunner(create_public_app(
+        store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
+    ))
     admin = web.AppRunner(create_admin_app(settings, store, relay), access_log=None)
     await public.setup()
     await admin.setup()

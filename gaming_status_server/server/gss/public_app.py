@@ -18,7 +18,7 @@ from typing import Callable
 from aiohttp import web
 
 from . import PROTOCOL_VERSION
-from .ratelimit import FailureLimiter
+from .ratelimit import FailureLimiter, busy_response
 from .relay import Relay
 from .store import PairingError, Store, device_profile
 
@@ -44,24 +44,36 @@ code{{font-size:1.4rem;letter-spacing:.1em}}</style></head>
 """
 
 
-def client_address(request: web.Request) -> str:
+PROXY_HEADERS = ("cloudflare", "x_forwarded_for", "none")
+
+
+def client_address(request: web.Request, proxy_header: str = "cloudflare") -> str:
     """The address to rate-limit by.
 
     Behind a tunnel or reverse proxy every request comes from the proxy, so
-    the address it forwards is used instead, but only when the request came
-    from a private or local address, where such a proxy would run.
+    the address it forwards is used instead. Only the header that proxy sets
+    is read, since a visitor can send any header and only the proxy
+    overwrites its own, and only when the request came from a private or
+    local address, where such a proxy would run:
+
+    - cloudflare: CF-Connecting-IP (Cloudflare Tunnel).
+    - x_forwarded_for: the last X-Forwarded-For entry, the one the nearest
+      proxy added (Tailscale Funnel, nginx, Caddy, Traefik, and others).
+    - none: the connecting address (no proxy in front).
     """
     peer = request.remote or ""
+    if proxy_header == "none":
+        return peer
     try:
         local = ipaddress.ip_address(peer.split("%", 1)[0])
         trusted = local.is_private or local.is_loopback
     except ValueError:
         trusted = False
     if trusted:
-        forwarded = request.headers.get("CF-Connecting-IP", "").strip()
-        if not forwarded:
-            # The last entry is the one the nearest proxy added.
+        if proxy_header == "x_forwarded_for":
             forwarded = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        else:
+            forwarded = request.headers.get("CF-Connecting-IP", "").strip()
         if forwarded:
             return forwarded
     return peer
@@ -81,6 +93,7 @@ def create_public_app(
     approve_required: Callable[[], bool],
     limiter: FailureLimiter | None = None,
     clock: Callable[[], float] = time.time,
+    proxy_header: str = "cloudflare",
 ) -> web.Application:
     limiter = limiter or FailureLimiter()
     app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
@@ -98,7 +111,15 @@ def create_public_app(
         return web.Response(text=_PAIR_PAGE.format(code=code), content_type="text/html")
 
     async def pair(request: web.Request) -> web.Response:
-        address = client_address(request)
+        address = client_address(request, proxy_header)
+        if not relay.pending.acquire(address):
+            return busy_response()
+        try:
+            return await _pair(request, address)
+        finally:
+            relay.pending.release(address)
+
+    async def _pair(request: web.Request, address: str) -> web.Response:
         now = clock()
         wait = limiter.retry_after(address, now)
         if wait:
@@ -145,5 +166,8 @@ def create_public_app(
     app.router.add_get("/healthz", health)
     app.router.add_get("/pair/{code}", pair_page)
     app.router.add_post("/api/v1/pair", pair)
-    app.router.add_get("/api/v1/agent", relay.handle)
+    async def agent(request: web.Request) -> web.StreamResponse:
+        return await relay.handle(request, client_address(request, proxy_header))
+
+    app.router.add_get("/api/v1/agent", agent)
     return app

@@ -125,6 +125,8 @@ async def test_reconnect_replaces_without_offline_blip(client, store, broker, cl
     assert broker.sessions[0].closed_with is False
     assert broker.sessions[0].client_id != broker.sessions[1].client_id
     await new.close()
+    # Let the Server finish with the session before the test's database closes.
+    await eventually(lambda: broker.sessions[1].closed_with is not None)
 
 
 async def test_revoke_disconnects(client, store, broker, relay, clock):

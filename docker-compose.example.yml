@@ -34,6 +34,10 @@ services:
       # your approval.
       INVITE_HOURS: "24"
       APPROVE_NEW_DEVICES: "false"
+      # How to find a visitor's real address behind the tunnel, for limiting
+      # wrong invite codes: cloudflare (Cloudflare Tunnel), x_forwarded_for
+      # (Tailscale Funnel, nginx, Caddy, Traefik), or none (nothing in front).
+      PROXY_HEADER: "cloudflare"
       # To use the admin UI from another device: publish 8097 on all
       # addresses above ("8097:8097"), list that device's address here, add
       # the name you'll type in its browser to ADMIN_ALLOWED_HOSTS if it
@@ -48,7 +52,10 @@ services:
   # tunnel in the Cloudflare dashboard, paste its token below, and give it a
   # public hostname whose service is http://gaming-status-server:8765.
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    # Pinned, so an update is your choice. To update, use a newer version
+    # from https://github.com/cloudflare/cloudflared/releases and drop the
+    # digest, or replace it with the new one.
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     profiles: ["tunnel"]
     restart: unless-stopped
     command: tunnel --no-autoupdate run

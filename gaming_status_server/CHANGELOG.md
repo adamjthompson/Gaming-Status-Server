@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- **Unfinished connections are limited.** Pairing requests and device connections that haven't identified themselves yet are limited per address and overall, so idle connections can't tie the Server up. Past the limit, the Server answers "busy" and the device tries again shortly.
+- **New option: Visitor address header.** Choose how the Server finds each visitor's real address behind your tunnel: `cloudflare` (the default, as before), `x_forwarded_for` for Tailscale Funnel or a reverse proxy, or `none`. Before, a visitor behind anything other than Cloudflare could pretend to be many addresses to get around the limit on wrong codes.
+- The Docker Compose example pins the Cloudflare Tunnel image to a version instead of `latest`.
+- Added a security policy that says how to report a problem privately.
+
 ## 0.2.0
 
 Security improvements, before Gaming Status Agent and Gaming Status for Decky support the Server.

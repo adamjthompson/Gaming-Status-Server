@@ -1,13 +1,59 @@
-"""Limits on failed pairing attempts.
+"""Limits for requests that aren't authenticated yet.
 
-Each address gets a few wrong codes per window, and all addresses together
-get a fixed number, so guessing a code stays impractical even from many
-addresses. Successful pairings don't count.
+FailureLimiter: each address gets a few wrong codes per window, and all
+addresses together get a fixed number, so guessing a code stays impractical
+even from many addresses. Successful pairings don't count.
+
+PendingLimiter: how many pairing requests and not-yet-identified device
+connections may be open at once, per address and overall, so slow or idle
+connections can't tie the Server up.
 """
 
 from __future__ import annotations
 
 from collections import deque
+
+from aiohttp import web
+
+PENDING_PER_ADDRESS = 8
+PENDING_OVERALL = 64
+BUSY_RETRY_AFTER = 10
+
+
+def busy_response() -> web.Response:
+    return web.json_response(
+        {"error": "busy", "message": "The Server is busy. Try again shortly."},
+        status=503,
+        headers={"Retry-After": str(BUSY_RETRY_AFTER)},
+    )
+
+
+class PendingLimiter:
+    def __init__(self, per_address: int = PENDING_PER_ADDRESS, overall: int = PENDING_OVERALL):
+        self.per_address = per_address
+        self.overall = overall
+        self._by_address: dict[str, int] = {}
+        self._total = 0
+
+    def acquire(self, address: str) -> bool:
+        """Take a slot; False if the address or the Server has none free."""
+        if self._total >= self.overall or self._by_address.get(address, 0) >= self.per_address:
+            return False
+        self._by_address[address] = self._by_address.get(address, 0) + 1
+        self._total += 1
+        return True
+
+    def release(self, address: str) -> None:
+        count = self._by_address.get(address, 0)
+        if count <= 1:
+            self._by_address.pop(address, None)
+        else:
+            self._by_address[address] = count - 1
+        self._total = max(0, self._total - 1)
+
+    @property
+    def total(self) -> int:
+        return self._total
 
 
 class FailureLimiter:

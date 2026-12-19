@@ -15,6 +15,13 @@ configuration:
     description: >-
       A newly paired device waits until you approve it in the server's web UI
       before it can report.
+  proxy_header:
+    name: Visitor address header
+    description: >-
+      How the server finds each visitor's real address behind your tunnel,
+      for limiting wrong invite codes. cloudflare for a Cloudflare Tunnel,
+      x_forwarded_for for Tailscale Funnel or a reverse proxy such as nginx,
+      Caddy, or Traefik, or none if nothing is in front of the server.
   log_level:
     name: Log level
     description: How much the app writes to its log.
