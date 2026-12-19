@@ -1,0 +1,70 @@
+# Gaming Status Server
+
+Gaming Status Server lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent) and [Gaming Status for Decky](https://github.com/adamjthompson/Gaming-Status-Decky) report games from outside your home network: a laptop on the road, a Steam Deck at a friend's house, or a friend's PC in another city. It works even when your internet provider gives you no public address (CGNAT).
+
+> **Coming soon:** Gaming Status Agent and Gaming Status for Decky don't connect to the Server yet. That support is coming in their next releases. Until then, you can set up the Server and test it with `scripts/try_client.py` from the [repository](https://github.com/adamjthompson/Gaming-Status-Server).
+
+## How it works
+
+- Devices at home keep connecting to your MQTT broker directly, as they do today. Nothing changes for them.
+- A remote device connects to the Server over HTTPS instead, through a tunnel such as Cloudflare Tunnel. The Server passes its reports to your MQTT broker on the same topics the Agent uses, so the Gaming Status integration sees the same sensor either way.
+- You connect a device by sending it an **invite**: a link (or a short code) that works once. There's no broker address or password to share, and you can cut off any device on its own.
+- If a device loses its connection, the Server marks it Offline, as the broker does for a directly connected Agent.
+
+## Requirements
+
+- Home Assistant with an MQTT broker app (such as Mosquitto) and the [Gaming Status](https://github.com/adamjthompson/Gaming-Status) integration.
+- A way for remote devices to reach the Server. A **Cloudflare Tunnel** is recommended: it's free, needs no open ports, and works behind CGNAT. It needs a domain name managed by Cloudflare. [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) works too.
+
+## Setup
+
+1. **Install the app** and start it.
+2. **Create a tunnel to port 8765.** With the Cloudflared app for Home Assistant, add a public hostname such as `gaming.example.com` with the service `http://homeassistant:8765`. If that doesn't connect, use your Home Assistant machine's IP address in place of `homeassistant`. Point the tunnel at port **8765 only**, never at the app's web UI.
+3. **Set the Public URL** option to the tunnel's address, such as `https://gaming.example.com`, and restart the app.
+4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar), enter a name for the device, and choose **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
+5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
+
+Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost.
+
+## Options
+
+| Option | What it does |
+|---|---|
+| **Public URL** | The address remote devices use, such as `https://gaming.example.com`. Invite links and QR codes are built from it. Without it, invites show only a code. |
+| **Invite lifetime** | Hours an invite works before it expires (1–168, default 24). |
+| **Approve new devices** | A newly paired device waits until you approve it in the web UI before it can report. |
+| **Log level** | How much the app writes to its log. |
+
+## Devices
+
+The web UI lists every paired device with its status:
+
+- **Online** or **Offline**: whether it's connected right now.
+- **Waiting for approval**: paired, but waiting for you to choose **Approve** (only when **Approve new devices** is on).
+- **Revoked**: cut off. Revoking takes effect right away, and the device needs a new invite to reconnect. **Remove** clears a revoked device from the list.
+
+**Reports as** is the name the device's sensor uses. Two devices can't report as the same name. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
+
+## Security
+
+- Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests and paired devices, nothing else. Don't forward it on your router.
+- The web UI is only reachable through Home Assistant, which handles login.
+- Each device may only report its own sensor. It can't change other devices' sensors or any other part of Home Assistant.
+- Codes and device keys are stored only as hashes. Wrong codes are rate limited, so guessing one isn't practical.
+
+## Without the Home Assistant app store (Container or Core)
+
+Run the Server with Docker Compose: copy [docker-compose.example.yml](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/docker-compose.example.yml) next to this repository's `gaming_status_server` folder, fill in your MQTT broker and public URL, and start it. The file includes an optional Cloudflare Tunnel service.
+
+The web UI is at `http://localhost:8097` on the computer running it. It has no login of its own, so by default it only answers on that computer. To open it from another device, follow the comments in the file and set `ADMIN_PASSWORD`.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| "That invite code isn't valid" | Codes work once and expire. Create a new invite. |
+| "Too many wrong codes" | Wait 15 minutes, then try again with the right code. |
+| "…already reports as…" | Another device uses that name. Revoke it in the web UI, or give the new device a different name in the Agent. |
+| A device can't connect | Open `https://<your public URL>/healthz` from outside your network (on a phone with Wi-Fi off). It should show `{"ok": true}`. If it doesn't, check the tunnel. |
+| A device keeps disconnecting | The app's log says why. "Can't reach the MQTT broker" means the broker app isn't running. |
+| No sensor in Home Assistant | The device must connect once after pairing. Check that it shows **Online** in the web UI. |

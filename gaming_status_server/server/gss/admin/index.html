@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaming Status Server</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #1b1d21; --muted: #646a73; --line: #e2e5ea;
+    --accent: #3b6fe0; --accent-text: #fff; --ok: #1f8a4c; --warn: #b26a00; --bad: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --card: #1b1e24; --text: #e8eaee; --muted: #9aa1ab; --line: #2c3038;
+            --accent: #6d95f0; --accent-text: #0b0d10; --ok: #4cc07f; --warn: #e0a243; --bad: #ef6f62; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  .notice { border-left: 4px solid var(--warn); padding: 10px 14px; background: var(--card); border-radius: 6px; margin-bottom: 16px; }
+  .error { border-left-color: var(--bad); }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input[type=text] { flex: 1 1 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .invite { display: grid; grid-template-columns: 1fr auto; gap: 16px; margin-top: 16px; align-items: start; }
+  .code { font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; }
+  .link { word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .qr svg { display: block; border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  td.actions { text-align: right; white-space: nowrap; }
+  td.actions button { margin-left: 4px; }
+  .muted { color: var(--muted); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
+  .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
+  .empty { color: var(--muted); margin: 0; }
+  @media (max-width: 640px) { .invite { grid-template-columns: 1fr; } .hide-narrow { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gaming Status Server</h1>
+  <p class="sub" id="sub">Loading…</p>
+  <div id="notices"></div>
+
+  <section>
+    <h2>Invite a device</h2>
+    <form id="invite-form">
+      <input type="text" id="invite-label" maxlength="60" placeholder="Device name, for example Sam's laptop" aria-label="Device name">
+      <button class="primary" type="submit">Create invite</button>
+    </form>
+    <div id="invite-result" hidden>
+      <div class="invite">
+        <div>
+          <p class="muted" style="margin:0">Invite code</p>
+          <div class="code" id="invite-code"></div>
+          <div id="invite-link-row">
+            <p class="muted" style="margin:12px 0 0">Invite link: paste this into Gaming Status Agent</p>
+            <div class="link" id="invite-link"></div>
+            <p style="margin:8px 0 0"><button type="button" id="copy-link">Copy link</button></p>
+          </div>
+          <p class="muted" id="invite-expiry" style="margin:12px 0 0"></p>
+        </div>
+        <div class="qr" id="invite-qr"></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Devices</h2>
+    <p class="empty" id="devices-empty" hidden>No devices yet. Create an invite to connect one.</p>
+    <table id="devices" hidden>
+      <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Reports as</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Open invites</h2>
+    <p class="empty" id="invites-empty">No open invites.</p>
+    <table id="invites" hidden>
+      <thead><tr><th>Name</th><th>Expires</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+// Every request uses a relative URL, so the page works behind Home
+// Assistant's ingress path. Text from devices is always set with
+// textContent, never as HTML.
+let state = null;
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+  };
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function ago(seconds) {
+  if (!seconds) return 'Never';
+  const diff = Math.max(0, Date.now() / 1000 - seconds);
+  if (diff < 60) return 'Just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)} min ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} h ago`;
+  return new Date(seconds * 1000).toLocaleDateString();
+}
+
+function when(seconds) {
+  return new Date(seconds * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+}
+
+function showError(message) {
+  const box = el('div', message, 'notice error');
+  document.getElementById('notices').prepend(box);
+  setTimeout(() => box.remove(), 8000);
+}
+
+function button(text, onClick, cls) {
+  const b = el('button', text, cls);
+  b.type = 'button';
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await onClick(); } catch (err) { showError(err.message); } finally { b.disabled = false; }
+  });
+  return b;
+}
+
+function render() {
+  const s = state.server;
+  document.getElementById('sub').textContent =
+    `Version ${s.version} · Invites last ${s.invite_hours} h` + (s.approve_new_devices ? ' · New devices need approval' : '');
+
+  const notices = document.getElementById('notices');
+  notices.querySelectorAll('.config').forEach(n => n.remove());
+  if (!s.public_url) {
+    notices.append(el('div',
+      'Set the public URL (your tunnel address, such as https://gaming.example.com) in the Server\'s options. ' +
+      'Until then, invites show only a code, and people must also enter the Server address.', 'notice config'));
+  }
+
+  const devices = state.devices;
+  const tbody = document.querySelector('#devices tbody');
+  tbody.replaceChildren();
+  document.getElementById('devices').hidden = devices.length === 0;
+  document.getElementById('devices-empty').hidden = devices.length !== 0;
+  for (const d of devices) {
+    const tr = el('tr');
+    tr.append(el('td', d.label));
+    const status = d.revoked ? ['Revoked', 'revoked'] : !d.approved ? ['Waiting for approval', 'waiting']
+      : d.online ? ['Online', 'online'] : ['Offline', 'offline'];
+    const statusCell = el('td');
+    statusCell.append(el('span', status[0], `pill ${status[1]}`));
+    tr.append(statusCell);
+    tr.append(el('td', d.profile, 'hide-narrow'));
+    tr.append(el('td', [d.agent, d.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
+    tr.append(el('td', ago(d.last_seen), 'hide-narrow muted'));
+    const actions = el('td', null, 'actions');
+    if (!d.revoked) {
+      if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
+      actions.append(button('Rename', async () => {
+        const label = prompt('New name for this device', d.label);
+        if (label === null) return;
+        state = await api(`api/devices/${d.id}/rename`, {label}); render();
+      }));
+      actions.append(button('Revoke', async () => {
+        if (!confirm(`Revoke "${d.label}"? It stops reporting right away and needs a new invite to reconnect.`)) return;
+        state = await api(`api/devices/${d.id}/revoke`, {}); render();
+      }, 'danger'));
+    } else {
+      actions.append(button('Remove', async () => { state = await api(`api/devices/${d.id}/delete`, {}); render(); }));
+    }
+    tr.append(actions);
+    tbody.append(tr);
+  }
+
+  const invites = state.invites;
+  const ibody = document.querySelector('#invites tbody');
+  ibody.replaceChildren();
+  document.getElementById('invites').hidden = invites.length === 0;
+  document.getElementById('invites-empty').hidden = invites.length !== 0;
+  for (const i of invites) {
+    const tr = el('tr');
+    tr.append(el('td', i.label));
+    tr.append(el('td', when(i.expires_at), 'muted'));
+    const actions = el('td', null, 'actions');
+    actions.append(button('Cancel', async () => { state = await api(`api/invites/${i.id}/delete`, {}); render(); }, 'danger'));
+    tr.append(actions);
+    ibody.append(tr);
+  }
+}
+
+async function refresh() {
+  try { state = await api('api/status'); render(); }
+  catch (err) { document.getElementById('sub').textContent = `Can't reach the Server: ${err.message}`; }
+}
+
+document.getElementById('invite-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = document.getElementById('invite-label');
+  const submit = event.target.querySelector('button');
+  submit.disabled = true;
+  try {
+    const result = await api('api/invites', {label: input.value});
+    document.getElementById('invite-code').textContent = result.code;
+    document.getElementById('invite-link-row').hidden = !result.link;
+    document.getElementById('invite-link').textContent = result.link || '';
+    // The QR code is an SVG the Server generated from its own invite link.
+    document.getElementById('invite-qr').innerHTML = result.qr_svg || '';
+    document.getElementById('invite-expiry').textContent =
+      `For ${result.invite.label}. Works once, until ${when(result.invite.expires_at)}. It's shown only now.`;
+    document.getElementById('invite-result').hidden = false;
+    input.value = '';
+    await refresh();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+document.getElementById('copy-link').addEventListener('click', async () => {
+  const text = document.getElementById('invite-link').textContent;
+  try { await navigator.clipboard.writeText(text); }
+  catch { prompt('Copy the invite link', text); }
+});
+
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

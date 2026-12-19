@@ -1,0 +1,199 @@
+"""The admin listener: invites and devices.
+
+Under Home Assistant it's only reachable through ingress, which handles
+login. As a plain container it should only be published on localhost (see
+docker-compose.example.yml), with ADMIN_PASSWORD set if it isn't. Never
+point a tunnel at it.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hmac
+import ipaddress
+import socket
+import time
+from pathlib import Path
+from typing import Callable
+
+import segno
+from aiohttp import web
+
+from . import __version__
+from .codes import format_code
+from .config import Settings
+from .relay import Relay
+from .store import Device, Invite, Store
+
+_STATIC = Path(__file__).parent / "admin"
+
+_CSP = (
+    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
+)
+
+
+def host_allowed(host_header: str | None, extra_hosts: tuple[str, ...]) -> bool:
+    """Whether a request's Host names this machine.
+
+    Blocks DNS rebinding: a page on another site can point its own domain at
+    a local address and call this UI from the visitor's browser, but the
+    browser still sends that domain as the Host.
+    """
+    if not host_header:
+        return False
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return False
+        host = host[1:end]
+    else:
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    host = host.rstrip(".")
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    own = socket.gethostname().lower()
+    if host in (own, f"{own}.local"):
+        return True
+    return host in extra_hosts
+
+
+def _password_ok(header: str, password: str) -> bool:
+    if not header.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header[6:], validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return False
+    supplied = decoded.split(":", 1)[1] if ":" in decoded else ""
+    return hmac.compare_digest(supplied.encode(), password.encode())
+
+
+def create_admin_app(
+    settings: Settings,
+    store: Store,
+    relay: Relay,
+    clock: Callable[[], float] = time.time,
+) -> web.Application:
+    @web.middleware
+    async def guard(request: web.Request, handler):
+        peer = (request.remote or "").removeprefix("::ffff:")
+        if settings.admin_allowed_clients and peer not in settings.admin_allowed_clients:
+            raise web.HTTPForbidden()
+        if settings.admin_allowed_hosts is not None and not host_allowed(
+            request.headers.get("Host"), settings.admin_allowed_hosts
+        ):
+            raise web.HTTPForbidden(text="This address is not allowed. Add its name to ADMIN_ALLOWED_HOSTS.\n")
+        if settings.admin_password and not _password_ok(request.headers.get("Authorization", ""), settings.admin_password):
+            raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Gaming Status Server"'})
+        if request.method == "POST" and request.content_type != "application/json":
+            # A plain cross-site form post can't send JSON.
+            raise web.HTTPUnsupportedMediaType(text="Expected JSON")
+        response = await handler(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    app = web.Application(client_max_size=64 * 1024, middlewares=[guard])
+
+    def device_json(device: Device) -> dict:
+        return {
+            "id": device.id,
+            "label": device.label,
+            "profile": device.profile,
+            "agent": device.agent,
+            "version": device.version,
+            "created_at": device.created_at,
+            "last_seen": device.last_seen,
+            "approved": device.approved,
+            "revoked": device.revoked,
+            "online": relay.online(device.id),
+        }
+
+    def invite_json(invite: Invite) -> dict:
+        return {"id": invite.id, "label": invite.label, "created_at": invite.created_at, "expires_at": invite.expires_at}
+
+    def status() -> dict:
+        return {
+            "server": {
+                "version": __version__,
+                "mode": settings.mode,
+                "public_url": settings.public_url,
+                "invite_hours": settings.invite_hours,
+                "approve_new_devices": settings.approve_new_devices,
+            },
+            "devices": [device_json(d) for d in store.devices()],
+            "invites": [invite_json(i) for i in store.active_invites(clock())],
+        }
+
+    async def read_json(request: web.Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid JSON") from None
+        return body if isinstance(body, dict) else {}
+
+    async def index(request: web.Request) -> web.Response:
+        return web.Response(
+            body=(_STATIC / "index.html").read_bytes(),
+            content_type="text/html",
+            charset="utf-8",
+            headers={"Content-Security-Policy": _CSP},
+        )
+
+    async def get_status(request: web.Request) -> web.Response:
+        return web.json_response(status())
+
+    async def create_invite(request: web.Request) -> web.Response:
+        body = await read_json(request)
+        invite, code = store.create_invite(str(body.get("label") or ""), settings.invite_hours, clock())
+        shown = format_code(code)
+        link = f"{settings.public_url}/pair/{shown}" if settings.public_url else None
+        qr_svg = segno.make(link, error="m").svg_inline(scale=5, dark="#111", light="#fff") if link else None
+        return web.json_response({
+            "invite": invite_json(invite),
+            "code": shown,
+            "link": link,
+            "qr_svg": qr_svg,
+        })
+
+    async def delete_invite(request: web.Request) -> web.Response:
+        store.delete_invite(request.match_info["id"])
+        return web.json_response(status())
+
+    async def device_action(request: web.Request) -> web.Response:
+        device_id = request.match_info["id"]
+        action = request.match_info["action"]
+        if store.get_device(device_id) is None:
+            raise web.HTTPNotFound()
+        if action == "revoke":
+            store.revoke(device_id, clock())
+            await relay.revoke(device_id)
+        elif action == "approve":
+            store.approve(device_id)
+        elif action == "rename":
+            body = await read_json(request)
+            if not store.rename(device_id, str(body.get("label") or "")):
+                return web.json_response({"error": "Enter a name."}, status=400)
+        elif action == "delete":
+            if not store.delete_device(device_id):
+                return web.json_response({"error": "Revoke the device before removing it."}, status=400)
+        else:
+            raise web.HTTPNotFound()
+        return web.json_response(status())
+
+    app.router.add_get("/", index)
+    app.router.add_get("/api/status", get_status)
+    app.router.add_post("/api/invites", create_invite)
+    app.router.add_post("/api/invites/{id}/delete", delete_invite)
+    app.router.add_post("/api/devices/{id}/{action}", device_action)
+    return app

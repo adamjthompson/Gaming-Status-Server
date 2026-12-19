@@ -1,0 +1,295 @@
+"""The Agent WebSocket: MQTT publish and subscribe, relayed for one device.
+
+See PROTOCOL.md for the messages. In short: the device says hello with its
+token and last will, then publishes and subscribes within its own topics
+(see topics.py). When the connection drops, the will is published, so Home
+Assistant shows the device Offline just as with a direct MQTT connection.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import secrets
+import time
+from typing import Callable
+
+from aiohttp import WSCloseCode, WSMsgType, web
+
+from . import PROTOCOL_VERSION
+from .broker import Broker, BrokerSession, Will
+from .store import Device, Store
+from .topics import check_publish, topic_allowed
+
+_LOG = logging.getLogger(__name__)
+
+# Seconds between WebSocket pings. Cloudflare closes connections idle for
+# about 100 s; a device that misses a ping is treated as gone.
+HEARTBEAT = 30
+HELLO_TIMEOUT = 10
+MAX_MESSAGE = 1024 * 1024
+MAX_SUBSCRIPTIONS = 16
+SEEN_INTERVAL = 60
+
+# WebSocket close codes in the application range (4000-4999).
+CLOSE_UNAUTHORIZED = 4001
+CLOSE_PENDING_APPROVAL = 4003
+CLOSE_REPLACED = 4004
+CLOSE_REVOKED = 4005
+CLOSE_PROTOCOL = 4006
+CLOSE_BROKER_UNAVAILABLE = 4010
+
+
+class ProtocolError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _decode_payload(msg: dict) -> bytes:
+    payload = msg.get("payload", "")
+    if not isinstance(payload, str):
+        raise ProtocolError("bad_request", "payload must be a string.")
+    encoding = msg.get("encoding", "utf-8")
+    if encoding == "utf-8":
+        return payload.encode("utf-8")
+    if encoding == "base64":
+        try:
+            return base64.b64decode(payload, validate=True)
+        except (binascii.Error, ValueError):
+            raise ProtocolError("bad_request", "payload isn't valid base64.") from None
+    raise ProtocolError("bad_request", 'encoding must be "utf-8" or "base64".')
+
+
+def _encode_payload(payload: bytes) -> dict:
+    try:
+        return {"payload": payload.decode("utf-8"), "encoding": "utf-8"}
+    except UnicodeDecodeError:
+        return {"payload": base64.b64encode(payload).decode("ascii"), "encoding": "base64"}
+
+
+class Session:
+    def __init__(self, device: Device, ws: web.WebSocketResponse):
+        self.device = device
+        self.ws = ws
+        self.end_reason: str | None = None  # "bye", "replaced", "revoked", "shutdown"
+
+
+class Relay:
+    def __init__(self, store: Store, broker: Broker, clock: Callable[[], float] = time.time):
+        self._store = store
+        self._broker = broker
+        self._clock = clock
+        self._sessions: dict[str, Session] = {}
+
+    def online(self, device_id: str) -> bool:
+        return device_id in self._sessions
+
+    async def handle(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE)
+        await ws.prepare(request)
+        try:
+            hello = await self._read_hello(ws)
+        except ProtocolError as err:
+            await self._fail(ws, err.code, str(err), CLOSE_PROTOCOL)
+            return ws
+        except asyncio.TimeoutError:
+            await ws.close(code=CLOSE_PROTOCOL, message=b"no hello")
+            return ws
+        if hello is None:
+            return ws
+
+        token = hello.get("token")
+        auth = request.headers.get("Authorization", "")
+        if not token and auth.startswith("Bearer "):
+            token = auth[len("Bearer "):].strip()
+        device = self._store.authenticate(token)
+        if device is None:
+            await self._fail(ws, "unauthorized", "This device isn't paired with the Server, or was revoked. Pair it again with a new invite.", CLOSE_UNAUTHORIZED)
+            return ws
+        if not device.approved:
+            await self._fail(ws, "pending_approval", "Waiting for the Server's owner to approve this device.", CLOSE_PENDING_APPROVAL)
+            return ws
+
+        try:
+            will = self._parse_will(device, hello.get("will"))
+        except ProtocolError as err:
+            await self._fail(ws, err.code, str(err), CLOSE_PROTOCOL)
+            return ws
+
+        await self._replace_existing(device.id)
+        session = Session(device, ws)
+        self._sessions[device.id] = session
+        broker: BrokerSession | None = None
+        reader: asyncio.Task | None = None
+        try:
+            # A fresh client ID per connection: reusing one would make the
+            # broker drop a replaced connection uncleanly and publish its will.
+            broker = self._broker.session(f"gss-{device.id[:8]}-{secrets.token_hex(4)}", will)
+            try:
+                await broker.start()
+            except Exception as err:  # noqa: BLE001 - any broker failure means "try again later"
+                _LOG.warning("Can't reach the MQTT broker for %s: %s", device.label, err)
+                broker = None
+                await self._fail(ws, "broker_unavailable", "The Server can't reach the MQTT broker. It will retry.", CLOSE_BROKER_UNAVAILABLE)
+                return ws
+
+            self._store.seen(device.id, self._clock(), hello.get("agent"), hello.get("version"))
+            last_seen = self._clock()
+            _LOG.info("%s connected (%s)", device.label, device.profile)
+            await ws.send_json({
+                "type": "welcome",
+                "protocol": PROTOCOL_VERSION,
+                "device": {"id": device.id, "label": device.label, "profile": device.profile},
+                "heartbeat": HEARTBEAT,
+                "max_message": MAX_MESSAGE,
+            })
+            reader = asyncio.create_task(self._forward_messages(broker, ws))
+            subscriptions: set[str] = set()
+
+            async for raw in ws:
+                if raw.type != WSMsgType.TEXT:
+                    if raw.type == WSMsgType.BINARY:
+                        await self._fail(ws, "bad_request", "Send JSON text messages.", CLOSE_PROTOCOL)
+                    break
+                now = self._clock()
+                if now - last_seen >= SEEN_INTERVAL:
+                    self._store.seen(device.id, now)
+                    last_seen = now
+                try:
+                    msg = json.loads(raw.data)
+                    if not isinstance(msg, dict):
+                        raise ProtocolError("bad_request", "Each message must be a JSON object.")
+                    if msg.get("type") == "bye":
+                        session.end_reason = session.end_reason or "bye"
+                        await ws.close()
+                        break
+                    reply = await self._dispatch(device, broker, subscriptions, msg)
+                except ProtocolError as err:
+                    reply = {"type": "error", "code": err.code, "message": str(err)}
+                    if isinstance(msg, dict) and "id" in msg:
+                        reply["id"] = msg["id"]
+                except ValueError:
+                    reply = {"type": "error", "code": "bad_request", "message": "That message isn't valid JSON."}
+                except Exception as err:  # noqa: BLE001
+                    _LOG.warning("MQTT error for %s: %s", device.label, err)
+                    await self._fail(ws, "broker_unavailable", "Lost the connection to the MQTT broker. Reconnect.", CLOSE_BROKER_UNAVAILABLE)
+                    break
+                if reply is not None:
+                    await ws.send_json(reply)
+        finally:
+            if reader:
+                reader.cancel()
+            if self._sessions.get(device.id) is session:
+                del self._sessions[device.id]
+            if broker is not None:
+                publish_will = session.end_reason not in ("bye", "replaced")
+                try:
+                    await broker.close(publish_will)
+                except Exception as err:  # noqa: BLE001
+                    _LOG.debug("Closing the broker connection for %s: %s", device.label, err)
+                _LOG.info("%s disconnected (%s)", device.label, session.end_reason or "connection lost")
+            self._store.seen(device.id, self._clock())
+        return ws
+
+    async def _read_hello(self, ws: web.WebSocketResponse) -> dict | None:
+        raw = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
+        if raw.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
+            return None
+        if raw.type != WSMsgType.TEXT:
+            raise ProtocolError("bad_request", "Send JSON text messages.")
+        try:
+            msg = json.loads(raw.data)
+        except ValueError:
+            raise ProtocolError("bad_request", "That message isn't valid JSON.") from None
+        if not isinstance(msg, dict) or msg.get("type") != "hello":
+            raise ProtocolError("bad_request", "The first message must be hello.")
+        if msg.get("protocol") != PROTOCOL_VERSION:
+            raise ProtocolError(
+                "unsupported_protocol",
+                f"This Server speaks protocol {PROTOCOL_VERSION}. Update the Agent or the Server.",
+            )
+        return msg
+
+    def _parse_will(self, device: Device, will: object) -> Will | None:
+        if will is None:
+            return None
+        if not isinstance(will, dict):
+            raise ProtocolError("bad_request", "will must be an object.")
+        topic = will.get("topic")
+        payload = _decode_payload(will)
+        problem = check_publish(device.profile, topic, payload)
+        if problem:
+            raise ProtocolError("forbidden", problem)
+        return Will(topic, payload, qos=1 if will.get("qos", 1) else 0, retain=bool(will.get("retain", True)))
+
+    async def _dispatch(self, device: Device, broker: BrokerSession, subscriptions: set[str], msg: dict) -> dict | None:
+        kind = msg.get("type")
+        if kind == "ping":
+            return {"type": "pong"}
+        if kind == "publish":
+            topic = msg.get("topic")
+            payload = _decode_payload(msg)
+            problem = check_publish(device.profile, topic, payload)
+            if problem:
+                raise ProtocolError("forbidden", problem)
+            qos = 1 if msg.get("qos", 1) else 0
+            await broker.publish(topic, payload, qos, bool(msg.get("retain", False)))
+            return {"type": "ack", "id": msg["id"]} if "id" in msg else None
+        if kind in ("subscribe", "unsubscribe"):
+            topic = msg.get("topic")
+            if not topic_allowed(device.profile, topic):
+                raise ProtocolError("forbidden", "That topic belongs to another device or isn't a Gaming Status Agent topic.")
+            if kind == "subscribe":
+                if topic not in subscriptions:
+                    if len(subscriptions) >= MAX_SUBSCRIPTIONS:
+                        raise ProtocolError("too_many_subscriptions", f"At most {MAX_SUBSCRIPTIONS} subscriptions per device.")
+                    await broker.subscribe(topic)
+                    subscriptions.add(topic)
+            elif topic in subscriptions:
+                await broker.unsubscribe(topic)
+                subscriptions.discard(topic)
+            return {"type": "ack", "id": msg["id"]} if "id" in msg else None
+        raise ProtocolError("bad_request", f"Unknown message type {kind!r}.")
+
+    async def _forward_messages(self, broker: BrokerSession, ws: web.WebSocketResponse) -> None:
+        try:
+            async for topic, payload in broker.messages():
+                if ws.closed:
+                    return
+                await ws.send_json({"type": "message", "topic": topic, **_encode_payload(payload)})
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            # The broker connection broke; closing makes the Agent reconnect
+            # (and republish its state) once the broker is back.
+            _LOG.warning("MQTT connection lost: %s", err)
+            await ws.close(code=CLOSE_BROKER_UNAVAILABLE, message=b"broker unavailable")
+
+    async def _replace_existing(self, device_id: str) -> None:
+        old = self._sessions.pop(device_id, None)
+        if old is not None:
+            old.end_reason = "replaced"
+            await old.ws.close(code=CLOSE_REPLACED, message=b"replaced by a newer connection")
+
+    async def disconnect(self, device_id: str, reason: str, code: int) -> None:
+        session = self._sessions.get(device_id)
+        if session is not None:
+            session.end_reason = reason
+            await session.ws.close(code=code, message=reason.encode())
+
+    async def revoke(self, device_id: str) -> None:
+        await self.disconnect(device_id, "revoked", CLOSE_REVOKED)
+
+    async def shutdown(self) -> None:
+        for device_id in list(self._sessions):
+            await self.disconnect(device_id, "shutdown", WSCloseCode.GOING_AWAY)
+
+    @staticmethod
+    async def _fail(ws: web.WebSocketResponse, code: str, message: str, close_code: int) -> None:
+        if not ws.closed:
+            await ws.send_json({"type": "error", "code": code, "message": message})
+            await ws.close(code=close_code, message=code.encode())

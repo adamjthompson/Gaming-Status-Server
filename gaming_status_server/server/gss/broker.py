@@ -1,0 +1,102 @@
+"""MQTT connections on behalf of remote devices.
+
+Each connected device gets its own broker connection, carrying that
+device's last will. If the Server itself stops without warning, the broker
+still publishes every device's Offline state, just as it does for an Agent
+connected to MQTT directly.
+"""
+
+from __future__ import annotations
+
+import ssl
+from dataclasses import dataclass
+from typing import AsyncIterator, Protocol
+
+import aiomqtt
+
+from .config import MqttSettings
+
+
+@dataclass(frozen=True)
+class Will:
+    topic: str
+    payload: bytes
+    qos: int = 1
+    retain: bool = True
+
+
+class BrokerSession(Protocol):
+    async def start(self) -> None: ...
+    async def publish(self, topic: str, payload: bytes, qos: int, retain: bool) -> None: ...
+    async def subscribe(self, topic: str) -> None: ...
+    async def unsubscribe(self, topic: str) -> None: ...
+    def messages(self) -> AsyncIterator[tuple[str, bytes]]: ...
+    async def close(self, publish_will: bool) -> None: ...
+
+
+class Broker(Protocol):
+    def session(self, client_id: str, will: Will | None) -> BrokerSession: ...
+
+
+def _payload_bytes(payload: object) -> bytes:
+    if payload is None:
+        return b""
+    if isinstance(payload, (bytes, bytearray)):
+        return bytes(payload)
+    return str(payload).encode("utf-8")
+
+
+class MqttSession:
+    def __init__(self, settings: MqttSettings, client_id: str, will: Will | None):
+        self._will = will
+        tls_context = None
+        if settings.tls:
+            tls_context = ssl.create_default_context(cafile=settings.ca_cert or None)
+        self._client = aiomqtt.Client(
+            hostname=settings.host,
+            port=settings.port,
+            username=settings.username,
+            password=settings.password,
+            identifier=client_id,
+            keepalive=30,
+            tls_context=tls_context,
+            will=aiomqtt.Will(will.topic, will.payload, qos=will.qos, retain=will.retain) if will else None,
+        )
+        self._started = False
+
+    async def start(self) -> None:
+        await self._client.__aenter__()
+        self._started = True
+
+    async def publish(self, topic: str, payload: bytes, qos: int, retain: bool) -> None:
+        await self._client.publish(topic, payload, qos=qos, retain=retain, timeout=10)
+
+    async def subscribe(self, topic: str) -> None:
+        await self._client.subscribe(topic, qos=1)
+
+    async def unsubscribe(self, topic: str) -> None:
+        await self._client.unsubscribe(topic)
+
+    async def messages(self) -> AsyncIterator[tuple[str, bytes]]:
+        async for message in self._client.messages:
+            yield str(message.topic), _payload_bytes(message.payload)
+
+    async def close(self, publish_will: bool) -> None:
+        if not self._started:
+            return
+        self._started = False
+        try:
+            if publish_will and self._will:
+                await self.publish(self._will.topic, self._will.payload, self._will.qos, self._will.retain)
+        finally:
+            # A clean disconnect: the broker discards the will, which was
+            # either just published or isn't wanted.
+            await self._client.__aexit__(None, None, None)
+
+
+class MqttBroker:
+    def __init__(self, settings: MqttSettings):
+        self._settings = settings
+
+    def session(self, client_id: str, will: Will | None) -> MqttSession:
+        return MqttSession(self._settings, client_id, will)

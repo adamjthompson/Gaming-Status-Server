@@ -1,0 +1,24 @@
+configuration:
+  public_url:
+    name: Public URL
+    description: >-
+      The address remote devices use to reach this server, such as
+      https://gaming.example.com: your Cloudflare Tunnel or other public
+      hostname. Invite links and QR codes are built from it.
+  invite_hours:
+    name: Invite lifetime
+    description: >-
+      Hours an invite code works before it expires, from 1 to 168. Each code
+      also stops working once it's used.
+  approve_new_devices:
+    name: Approve new devices
+    description: >-
+      A newly paired device waits until you approve it in the server's web UI
+      before it can report.
+  log_level:
+    name: Log level
+    description: How much the app writes to its log.
+network:
+  8765/tcp: >-
+    Remote devices connect here. Point your tunnel at this port. Leave it
+    unpublished on your router.

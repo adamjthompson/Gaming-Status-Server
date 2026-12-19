@@ -1,0 +1,146 @@
+"""Settings.
+
+Under Home Assistant they come from the app's options (/data/options.json),
+with the MQTT broker from the Supervisor. As a plain container they come
+from environment variables (see docker-compose.example.yml).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import aiohttp
+
+PUBLIC_PORT = 8765
+ADMIN_PORT = 8097
+# Home Assistant's ingress proxy: under the app, the only client the admin
+# UI answers.
+INGRESS_PROXY = "172.30.32.2"
+
+
+class ConfigError(Exception):
+    """A setting the Server can't start with; the message is for the user."""
+
+
+@dataclass(frozen=True)
+class MqttSettings:
+    host: str
+    port: int = 1883
+    username: str | None = None
+    password: str | None = None
+    tls: bool = False
+    ca_cert: str | None = None
+
+
+@dataclass(frozen=True)
+class Settings:
+    mode: str  # "app" or "standalone"
+    data_dir: Path
+    mqtt: MqttSettings
+    public_url: str | None
+    invite_hours: int
+    approve_new_devices: bool
+    log_level: str
+    public_port: int = PUBLIC_PORT
+    admin_port: int = ADMIN_PORT
+    # Addresses allowed to use the admin UI; empty means any.
+    admin_allowed_clients: tuple[str, ...] = ()
+    # Extra host names the admin UI may be opened by; None skips the check
+    # (under the app, where only the ingress proxy can connect).
+    admin_allowed_hosts: tuple[str, ...] | None = ()
+    admin_password: str | None = None
+
+
+def parse_public_url(value: object) -> str | None:
+    """The public URL without a trailing slash, None when unset."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    parts = urlsplit(text)
+    if parts.scheme not in ("https", "http") or not parts.netloc or parts.query or parts.fragment:
+        raise ConfigError(f"public_url must be an address like https://gaming.example.com, not {text!r}.")
+    return text.rstrip("/")
+
+
+def _clamp_hours(value: object) -> int:
+    try:
+        hours = int(value)
+    except (TypeError, ValueError):
+        return 24
+    return min(168, max(1, hours))
+
+
+def _truthy(value: object) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _split(value: str | None) -> tuple[str, ...]:
+    return tuple(s.strip() for s in (value or "").split(",") if s.strip())
+
+
+async def _supervisor_mqtt(token: str) -> MqttSettings:
+    async with aiohttp.ClientSession() as session:
+        async with session.get(
+            "http://supervisor/services/mqtt", headers={"Authorization": f"Bearer {token}"}
+        ) as resp:
+            if resp.status != 200:
+                raise ConfigError(
+                    f"The Supervisor has no MQTT broker for this app (HTTP {resp.status}). "
+                    "Install and start an MQTT broker app such as Mosquitto."
+                )
+            data = (await resp.json())["data"]
+    return MqttSettings(
+        host=data["host"],
+        port=int(data["port"]),
+        username=data.get("username") or None,
+        password=data.get("password") or None,
+        tls=bool(data.get("ssl")),
+    )
+
+
+async def load_settings(env: dict[str, str] | None = None) -> Settings:
+    env = dict(os.environ if env is None else env)
+    data_dir = Path(env.get("GSS_DATA_DIR", "/data"))
+    options_file = data_dir / "options.json"
+
+    if env.get("SUPERVISOR_TOKEN") and options_file.exists():
+        options = json.loads(options_file.read_text("utf-8"))
+        return Settings(
+            mode="app",
+            data_dir=data_dir,
+            mqtt=await _supervisor_mqtt(env["SUPERVISOR_TOKEN"]),
+            public_url=parse_public_url(options.get("public_url")),
+            invite_hours=_clamp_hours(options.get("invite_hours", 24)),
+            approve_new_devices=bool(options.get("approve_new_devices", False)),
+            log_level=str(options.get("log_level", "info")),
+            admin_allowed_clients=(INGRESS_PROXY,),
+            admin_allowed_hosts=None,
+        )
+
+    if not env.get("MQTT_HOST"):
+        raise ConfigError("Set MQTT_HOST to your MQTT broker.")
+    return Settings(
+        mode="standalone",
+        data_dir=data_dir,
+        mqtt=MqttSettings(
+            host=env["MQTT_HOST"],
+            port=int(env.get("MQTT_PORT") or 1883),
+            username=env.get("MQTT_USERNAME") or None,
+            password=env.get("MQTT_PASSWORD") or None,
+            tls=_truthy(env.get("MQTT_TLS", "")),
+            ca_cert=env.get("MQTT_CA_CERT") or None,
+        ),
+        public_url=parse_public_url(env.get("PUBLIC_URL")),
+        invite_hours=_clamp_hours(env.get("INVITE_HOURS", 24)),
+        approve_new_devices=_truthy(env.get("APPROVE_NEW_DEVICES", "")),
+        log_level=env.get("LOG_LEVEL", "info"),
+        public_port=int(env.get("PUBLIC_PORT") or PUBLIC_PORT),
+        admin_port=int(env.get("ADMIN_PORT") or ADMIN_PORT),
+        admin_allowed_clients=_split(env.get("ADMIN_ALLOWED_CLIENTS")),
+        admin_allowed_hosts=tuple(h.lower() for h in _split(env.get("ADMIN_ALLOWED_HOSTS"))),
+        admin_password=env.get("ADMIN_PASSWORD") or None,
+    )

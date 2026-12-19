@@ -1,0 +1,6 @@
+# The Server's direct dependencies. requirements.txt is generated from this
+# file with exact versions and hashes: run scripts/update-requirements.sh
+# after changing it.
+aiohttp>=3.13,<4
+aiomqtt>=2.4,<3
+segno>=1.6,<2

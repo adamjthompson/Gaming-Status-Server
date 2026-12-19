@@ -1,0 +1,56 @@
+# For Home Assistant Container or Core, which have no app store.
+# Fill in the settings below, then:
+#   docker compose -f docker-compose.example.yml up -d --build
+# With the optional Cloudflare Tunnel service at the bottom:
+#   docker compose -f docker-compose.example.yml --profile tunnel up -d --build
+services:
+  gaming-status-server:
+    build:
+      context: ./gaming_status_server
+    restart: unless-stopped
+    ports:
+      # Where remote devices connect. Point your tunnel here (with the
+      # cloudflared service below, its address is
+      # http://gaming-status-server:8765 and you can remove this line).
+      # Don't forward this port on your router.
+      - "8765:8765"
+      # The admin UI has no login unless ADMIN_PASSWORD is set, so by default
+      # it only answers on this computer: open http://localhost:8097 here.
+      # Never point a tunnel at this port.
+      - "127.0.0.1:8097:8097"
+    volumes:
+      - ./data:/data
+    environment:
+      MQTT_HOST: homeassistant.local
+      MQTT_PORT: "1883"
+      MQTT_USERNAME: ""
+      MQTT_PASSWORD: ""
+      # "true" to connect to the broker over TLS; MQTT_CA_CERT optionally
+      # names a CA file inside the container.
+      MQTT_TLS: "false"
+      # The address remote devices use: your tunnel's public hostname.
+      PUBLIC_URL: "https://gaming.example.com"
+      # Hours an invite works (1-168), and whether new devices wait for
+      # your approval.
+      INVITE_HOURS: "24"
+      APPROVE_NEW_DEVICES: "false"
+      # To use the admin UI from another device: publish 8097 on all
+      # addresses above ("8097:8097"), list that device's address here, add
+      # the name you'll type in its browser to ADMIN_ALLOWED_HOSTS if it
+      # isn't an IP address, and set ADMIN_PASSWORD.
+      ADMIN_ALLOWED_CLIENTS: ""
+      ADMIN_ALLOWED_HOSTS: ""
+      ADMIN_PASSWORD: ""
+      LOG_LEVEL: "info"
+
+  # Optional: a Cloudflare Tunnel, so remote devices can connect even when
+  # your internet provider gives you no public address (CGNAT). Create a
+  # tunnel in the Cloudflare dashboard, paste its token below, and give it a
+  # public hostname whose service is http://gaming-status-server:8765.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ""

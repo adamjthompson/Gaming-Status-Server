@@ -1,0 +1,142 @@
+"""The public listener: the only part of the Server a tunnel should expose.
+
+  GET  /pair/<code>       what an invite link opens in a browser
+  POST /api/v1/pair       exchange an invite code for a device token
+  GET  /api/v1/agent      the Agent WebSocket (relay.py)
+  GET  /healthz           for tunnels and monitoring
+
+The admin UI is never served here.
+"""
+
+from __future__ import annotations
+
+import html
+import ipaddress
+import time
+from typing import Callable
+
+from aiohttp import web
+
+from . import PROTOCOL_VERSION
+from .ratelimit import FailureLimiter
+from .relay import Relay
+from .store import PairingError, Store
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+
+_PAIR_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaming Status Server invite</title>
+<style>body{{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.5}}
+code{{font-size:1.4rem;letter-spacing:.1em}}</style></head>
+<body><h1>Gaming Status Server invite</h1>
+<p>This link connects Gaming Status Agent or Gaming Status for Decky to a Gaming Status Server.</p>
+<ol><li>Open Gaming Status Agent and choose <b>Connect to Gaming Status Server</b>.</li>
+<li>Paste this page's address, or enter the server address and the code <code>{code}</code>.</li></ol>
+<p>Invite codes work once and expire. If this one doesn't work, ask for a new one.</p>
+</body></html>
+"""
+
+
+def client_address(request: web.Request) -> str:
+    """The address to rate-limit by.
+
+    Behind a tunnel or reverse proxy every request comes from the proxy, so
+    the address it forwards is used instead, but only when the request came
+    from a private or local address, where such a proxy would run.
+    """
+    peer = request.remote or ""
+    try:
+        local = ipaddress.ip_address(peer.split("%", 1)[0])
+        trusted = local.is_private or local.is_loopback
+    except ValueError:
+        trusted = False
+    if trusted:
+        forwarded = request.headers.get("CF-Connecting-IP", "").strip()
+        if not forwarded:
+            # The last entry is the one the nearest proxy added.
+            forwarded = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        if forwarded:
+            return forwarded
+    return peer
+
+
+@web.middleware
+async def _headers(request: web.Request, handler):
+    response = await handler(request)
+    if not response.prepared:
+        response.headers.update(_SECURITY_HEADERS)
+    return response
+
+
+def create_public_app(
+    store: Store,
+    relay: Relay,
+    approve_required: Callable[[], bool],
+    limiter: FailureLimiter | None = None,
+    clock: Callable[[], float] = time.time,
+) -> web.Application:
+    limiter = limiter or FailureLimiter()
+    app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
+
+    async def index(request: web.Request) -> web.Response:
+        return web.Response(text="Gaming Status Server\n")
+
+    async def health(request: web.Request) -> web.Response:
+        return web.json_response({"ok": True})
+
+    async def pair_page(request: web.Request) -> web.Response:
+        # Doesn't check the code: the page reads the same for any code, so it
+        # can't be used to test which codes exist.
+        code = html.escape(request.match_info["code"][:20])
+        return web.Response(text=_PAIR_PAGE.format(code=code), content_type="text/html")
+
+    async def pair(request: web.Request) -> web.Response:
+        address = client_address(request)
+        now = clock()
+        wait = limiter.retry_after(address, now)
+        if wait:
+            return web.json_response(
+                {"error": "too_many_attempts", "message": "Too many wrong codes. Try again later."},
+                status=429,
+                headers={"Retry-After": str(wait)},
+            )
+        if request.content_type != "application/json":
+            return web.json_response({"error": "bad_request", "message": "Send JSON."}, status=415)
+        try:
+            body = await request.json()
+        except ValueError:
+            return web.json_response({"error": "bad_request", "message": "That isn't valid JSON."}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "bad_request", "message": "Send a JSON object."}, status=400)
+        device_info = body.get("device") if isinstance(body.get("device"), dict) else {}
+        try:
+            device, token = store.redeem(body.get("code"), device_info, approve_required(), now)
+        except PairingError as err:
+            if err.code == "invalid_code":
+                limiter.record_failure(address, now)
+            return web.json_response({"error": err.code, "message": str(err)}, status=err.status)
+        return web.json_response({
+            "protocol": PROTOCOL_VERSION,
+            "token": token,
+            "device": {
+                "id": device.id,
+                "label": device.label,
+                "profile": device.profile,
+                "approved": device.approved,
+            },
+            "websocket": "/api/v1/agent",
+        })
+
+    app.router.add_get("/", index)
+    app.router.add_get("/healthz", health)
+    app.router.add_get("/pair/{code}", pair_page)
+    app.router.add_post("/api/v1/pair", pair)
+    app.router.add_get("/api/v1/agent", relay.handle)
+    return app

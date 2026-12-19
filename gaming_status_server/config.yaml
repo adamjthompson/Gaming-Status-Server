@@ -1,0 +1,36 @@
+name: Gaming Status Server
+version: "0.1.0"
+slug: gaming_status_server
+description: Remote game tracking for Gaming Status
+url: https://github.com/adamjthompson/Gaming-Status-Server
+# Built by .github/workflows/build.yml for each version. Push the version
+# change and let that workflow finish before installing or updating.
+image: ghcr.io/adamjthompson/gaming-status-server-{arch}
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: services
+boot: auto
+# The admin UI: only reachable through ingress, which handles login.
+ingress: true
+ingress_port: 8097
+panel_icon: mdi:server-network
+panel_title: Gaming Status Server
+# Where remote devices connect. Point your tunnel here; never at the admin UI.
+ports:
+  8765/tcp: 8765
+ports_description:
+  8765/tcp: Remote devices (point your tunnel here)
+services:
+  - mqtt:need
+options:
+  invite_hours: 24
+  approve_new_devices: false
+  log_level: info
+schema:
+  # The address remote devices use, such as https://gaming.example.com.
+  public_url: url?
+  invite_hours: int(1,168)
+  approve_new_devices: bool
+  log_level: list(debug|info|warning|error)

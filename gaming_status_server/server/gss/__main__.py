@@ -1,0 +1,72 @@
+"""Start the Server: python -m gss"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+import sys
+
+from aiohttp import web
+
+from . import __version__
+from .admin_app import create_admin_app
+from .broker import MqttBroker
+from .config import ConfigError, load_settings
+from .public_app import create_public_app
+from .relay import Relay
+from .store import Store
+
+_LOG = logging.getLogger("gss")
+
+
+async def run() -> None:
+    settings = await load_settings()
+    logging.getLogger().setLevel(settings.log_level.upper())
+    # aiohttp's access log names every request; keep it for debugging only.
+    logging.getLogger("aiohttp.access").setLevel(
+        logging.INFO if settings.log_level == "debug" else logging.WARNING
+    )
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    store = Store(settings.data_dir / "server.db")
+    relay = Relay(store, MqttBroker(settings.mqtt))
+
+    public = web.AppRunner(create_public_app(store, relay, lambda: settings.approve_new_devices))
+    admin = web.AppRunner(create_admin_app(settings, store, relay), access_log=None)
+    await public.setup()
+    await admin.setup()
+    await web.TCPSite(public, port=settings.public_port).start()
+    await web.TCPSite(admin, port=settings.admin_port).start()
+    _LOG.info(
+        "Gaming Status Server %s: devices connect on port %s, admin UI on port %s",
+        __version__, settings.public_port, settings.admin_port,
+    )
+    if not settings.public_url:
+        _LOG.warning("No public URL set: invites will show only a code. Set it to your tunnel's address.")
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    await stop.wait()
+
+    _LOG.info("Stopping")
+    # Devices are shown Offline until they reconnect and report again.
+    await relay.shutdown()
+    await public.cleanup()
+    await admin.cleanup()
+    store.close()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        asyncio.run(run())
+    except ConfigError as err:
+        _LOG.error("%s", err)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
