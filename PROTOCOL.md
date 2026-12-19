@@ -116,6 +116,39 @@ The Server sends a WebSocket ping every 30 seconds (`heartbeat` in the welcome) 
 
 While disconnected, keep the latest state and send it after the next welcome. Retained publishes make it safe to send just the latest.
 
+## One connection at a time
+
+A device reports over **one** connection: its MQTT broker or the Server, never both at once. Both use the same topics (that's what lets a device switch without losing its sensor), so running both would cause:
+
+- **False Offline states.** Each connection has its own last will. When one drops (say, a laptop leaves home and loses its broker connection), its Offline will overwrites the state the other connection just reported, even though the game is still running.
+- **Stale states winning.** The two routes deliver at different speeds, so an older message can arrive after a newer one.
+- **Commands acted on twice.** Both connections receive the update entity's install command.
+- **Everything sent twice**, including the Ubisoft library and icons.
+
+So clients should:
+
+- **Offer a choice** between "MQTT broker" and "Gaming Status Server", not both. Keep the settings of the one not in use, so switching back is easy.
+- **Switch cleanly.** Disconnect from the old connection first: a clean MQTT `DISCONNECT`, or `bye` to the Server, so its will isn't published. Then connect with the new one and send the discovery configs, current state, and subscriptions. The sensor keeps its last state through the gap.
+- **Keep the same device name**, so the profile, and with it the Home Assistant sensor, player assignment, and history, carry over.
+- **Warn when pairing** that no other computer may use the same device name. The Server knows only its own devices, so it can't refuse a name that another Agent uses over direct MQTT, and two Agents with one name overwrite each other's sensor.
+
+**Don't fail over automatically between MQTT and the Server.** A connection that drops without warning has its will published later (up to 1.5 times the MQTT keepalive, about 90 seconds for the Agent), and that Offline lands after the state the client sent over the other connection. To have a fallback, use two addresses for the Server instead (below).
+
+## Two addresses for one Server (optional)
+
+A client may store two addresses for the same Server: an address at home, such as `http://192.168.1.24:8765`, and the public one from the invite link, such as `https://gaming.example.com`. That keeps reporting working when the home internet connection is down, and keeps traffic on the home network while at home. The Server needs no setup for this: it answers on both, and the same token works on both.
+
+Because both addresses reach the same Server, switching between them can't produce a false Offline. A new connection from the same device replaces the old one without publishing its will (the old one closes with 4004).
+
+Clients should:
+
+- **Ask for the home address separately.** It's optional, and the invite link carries only the public address. Use only addresses the user entered.
+- **Try the home address first**, with a short connect timeout (about 3 seconds), then the public one.
+- **Move back to the home address once it answers again.** While on the public address, check the home address every few minutes. Switch only after it answers twice in a row, so an unreliable network doesn't flip back and forth. To switch, open the new connection and wait for its welcome. The old connection then closes with 4004; that's expected, not an error, so don't reconnect it.
+- **Use the same retry backoff for both** when neither answers. If the Server itself is down, both fail.
+
+The home address is usually plain HTTP, so the device's token crosses the home network unencrypted, as a plain MQTT password does today. Clients should say so next to the setting.
+
 ## Topics
 
 A device may publish and subscribe only under its profile's topics, the ones Gaming Status Agent already uses:
