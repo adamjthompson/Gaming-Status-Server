@@ -1,8 +1,8 @@
 """Gaming Status Server: remote game tracking for Gaming Status."""
 
 # Keep in step with `version` in gaming_status_server/config.yaml
-# (tests/test_version.py checks).
-__version__ = "0.1.0"
+# (a test in tests/test_admin_app.py checks).
+__version__ = "0.1.1"
 
 # The Agent protocol version (see PROTOCOL.md). Bump only for changes an
 # older client can't handle.

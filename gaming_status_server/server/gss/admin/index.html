@@ -173,7 +173,9 @@ function render() {
     tr.append(statusCell);
     tr.append(el('td', d.profile, 'hide-narrow'));
     tr.append(el('td', [d.agent, d.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
-    tr.append(el('td', ago(d.last_seen), 'hide-narrow muted'));
+    // While connected, the device is being seen right now; last_seen only
+    // changes when it sends something or disconnects.
+    tr.append(el('td', d.online ? 'Now' : ago(d.last_seen), 'hide-narrow muted'));
     const actions = el('td', null, 'actions');
     if (!d.revoked) {
       if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
