@@ -73,8 +73,8 @@ The token can be sent as `Authorization: Bearer gss_…` on the upgrade request 
 The Server answers:
 
 ```json
-{"type": "welcome", "protocol": 1, "device": {"id": "…", "label": "Bob's laptop", "profile": "bob"},
- "heartbeat": 30, "max_message": 1048576}
+{"type": "welcome", "protocol": 1, "server": {"version": "0.1.2"},
+ "device": {"id": "…", "label": "Bob's laptop", "profile": "bob"}, "heartbeat": 30, "max_message": 1048576}
 ```
 
 **After every welcome**, publish your discovery configs and current state again, and subscribe again, as you would after an MQTT reconnect. The Server keeps nothing between connections.
@@ -94,8 +94,10 @@ The Server answers:
 ### Messages from the Server
 
 ```json
-{"type": "message", "topic": "homeassistant/update/gsa_bob/install", "payload": "install", "encoding": "utf-8"}
+{"type": "message", "topic": "homeassistant/update/gsa_bob/install", "payload": "install", "encoding": "utf-8", "retain": false}
 ```
+
+`retain` is true for a message the broker had stored, rather than one sent just now. Ignore retained commands: they're leftovers, not someone pressing a button. Servers before 0.1.2 don't send `retain` (or `server` in the welcome); treat a missing `retain` as false.
 
 ### Heartbeat
 

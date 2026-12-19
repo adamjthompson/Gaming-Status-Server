@@ -30,7 +30,7 @@ class BrokerSession(Protocol):
     async def publish(self, topic: str, payload: bytes, qos: int, retain: bool) -> None: ...
     async def subscribe(self, topic: str) -> None: ...
     async def unsubscribe(self, topic: str) -> None: ...
-    def messages(self) -> AsyncIterator[tuple[str, bytes]]: ...
+    def messages(self) -> AsyncIterator[tuple[str, bytes, bool]]: ...
     async def close(self, publish_will: bool) -> None: ...
 
 
@@ -77,9 +77,9 @@ class MqttSession:
     async def unsubscribe(self, topic: str) -> None:
         await self._client.unsubscribe(topic)
 
-    async def messages(self) -> AsyncIterator[tuple[str, bytes]]:
+    async def messages(self) -> AsyncIterator[tuple[str, bytes, bool]]:
         async for message in self._client.messages:
-            yield str(message.topic), _payload_bytes(message.payload)
+            yield str(message.topic), _payload_bytes(message.payload), bool(message.retain)
 
     async def close(self, publish_will: bool) -> None:
         if not self._started:

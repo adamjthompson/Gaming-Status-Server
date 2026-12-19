@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- For Gaming Status Agent's upcoming Server support: the Server tells a device whether a command was stored on the broker or sent just now, so a leftover Install command can't update the Agent, and it reports its version to connected devices.
+
 ## 0.1.1
 
 - The web UI shows "Now" as a connected device's last seen time, instead of when it connected.

@@ -52,6 +52,7 @@ async def test_pair_and_report(client, store, broker, clock):
     ws, welcome = await connect(client, paired["token"])
     assert welcome["type"] == "welcome"
     assert welcome["device"]["profile"] == "bob"
+    assert welcome["server"]["version"]
 
     await ws.send_json({"type": "publish", "id": 1, "topic": STATE_TOPIC, "payload": '{"Game Title": "Hades"}', "retain": True})
     assert await ws.receive_json() == {"type": "ack", "id": 1}
@@ -80,8 +81,10 @@ async def test_commands_reach_the_device(client, store, broker, clock):
     session = broker.sessions[-1]
     assert topic in session.subscriptions
 
-    await session.inbox.put((topic, b"install"))
-    assert await ws.receive_json() == {"type": "message", "topic": topic, "payload": "install", "encoding": "utf-8"}
+    await session.inbox.put((topic, b"install", False))
+    assert await ws.receive_json() == {"type": "message", "topic": topic, "payload": "install", "encoding": "utf-8", "retain": False}
+    await session.inbox.put((topic, b"install", True))
+    assert (await ws.receive_json())["retain"] is True
 
     await ws.send_json({"type": "subscribe", "id": 2, "topic": "homeassistant/#"})
     assert (await ws.receive_json())["code"] == "forbidden"

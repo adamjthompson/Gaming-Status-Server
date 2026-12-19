@@ -19,7 +19,7 @@ from typing import Callable
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import PROTOCOL_VERSION
+from . import PROTOCOL_VERSION, __version__
 from .broker import Broker, BrokerSession, Will
 from .store import Device, Store
 from .topics import check_publish, topic_allowed
@@ -143,6 +143,7 @@ class Relay:
             await ws.send_json({
                 "type": "welcome",
                 "protocol": PROTOCOL_VERSION,
+                "server": {"version": __version__},
                 "device": {"id": device.id, "label": device.label, "profile": device.profile},
                 "heartbeat": HEARTBEAT,
                 "max_message": MAX_MESSAGE,
@@ -257,10 +258,12 @@ class Relay:
 
     async def _forward_messages(self, broker: BrokerSession, ws: web.WebSocketResponse) -> None:
         try:
-            async for topic, payload in broker.messages():
+            async for topic, payload, retain in broker.messages():
                 if ws.closed:
                     return
-                await ws.send_json({"type": "message", "topic": topic, **_encode_payload(payload)})
+                # retain tells a stored leftover (such as an old install
+                # command) apart from something sent just now.
+                await ws.send_json({"type": "message", "topic": topic, **_encode_payload(payload), "retain": retain})
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001

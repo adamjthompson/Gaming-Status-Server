@@ -36,7 +36,7 @@ class FakeSession:
 
     async def messages(self):
         while True:
-            yield await self.inbox.get()
+            yield await self.inbox.get()  # (topic, payload, retain)
 
     async def close(self, publish_will: bool) -> None:
         self.closed_with = publish_will
