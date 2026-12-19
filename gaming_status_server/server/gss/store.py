@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS invites (
     created_at  REAL NOT NULL,
     expires_at  REAL NOT NULL,
     used_at     REAL,
-    device_id   TEXT
+    device_id   TEXT,
+    profile     TEXT
 );
 CREATE TABLE IF NOT EXISTS devices (
     id          TEXT PRIMARY KEY,
@@ -31,9 +32,28 @@ CREATE TABLE IF NOT EXISTS devices (
     last_seen   REAL,
     approved    INTEGER NOT NULL,
     revoked_at  REAL,
-    invite_id   TEXT
+    invite_id   TEXT,
+    takes_over  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS retained (
+    device_id   TEXT NOT NULL,
+    topic       TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    PRIMARY KEY (device_id, topic)
 );
 """
+
+# Columns added after 0.1: (table, column, definition).
+_ADDED_COLUMNS = (
+    ("invites", "profile", "TEXT"),
+    ("devices", "takes_over", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+# What one device may keep stored (retained) on the broker, which keeps it on
+# Home Assistant's disk. The Ubisoft icons are most of it: one small picture
+# per achievement, thousands for a large library.
+MAX_RETAINED_TOPICS = 20_000
+MAX_RETAINED_BYTES = 256 * 1024 * 1024
 
 MAX_LABEL = 60
 MAX_FIELD = 40
@@ -54,6 +74,8 @@ class Invite:
     label: str
     created_at: float
     expires_at: float
+    # The profile (device name) the invite is for, if its creator fixed one.
+    profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,10 +89,21 @@ class Device:
     last_seen: float | None
     approved: bool
     revoked: bool
+    # It paired under the name of a sensor Home Assistant already had.
+    takes_over: bool = False
 
 
 def _clip(value: object, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
+
+
+def device_profile(device_info: dict) -> str:
+    """The profile a pairing device will report as."""
+    return sanitize_profile(device_info.get("profile") or device_info.get("name") or "")
+
+
+def _invalid() -> PairingError:
+    return PairingError("invalid_code", "That invite code isn't valid. Codes work once and expire; ask for a new one.")
 
 
 class Store:
@@ -80,22 +113,32 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
+        for table, column, definition in _ADDED_COLUMNS:
+            columns = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def close(self) -> None:
         self._db.close()
 
     # --- invites ---------------------------------------------------------
 
-    def create_invite(self, label: str, hours: int, now: float) -> tuple[Invite, str]:
-        """A new single-use invite and its code (returned only this once)."""
+    def create_invite(self, label: str, hours: int, now: float, profile: str = "") -> tuple[Invite, str]:
+        """A new single-use invite and its code (returned only this once).
+
+        With a profile, only a device reporting as that profile can use it.
+        """
         label = _clip(label, MAX_LABEL) or "New device"
+        fixed = sanitize_profile(profile) if _clip(profile, MAX_LABEL) else None
         while True:
             code = new_invite_code()
             try:
-                invite = Invite(uuid.uuid4().hex, label, now, now + hours * 3600)
+                invite = Invite(uuid.uuid4().hex, label, now, now + hours * 3600, fixed)
                 self._db.execute(
-                    "INSERT INTO invites (id, code_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-                    (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at),
+                    "INSERT INTO invites (id, code_hash, label, created_at, expires_at, profile) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at,
+                     invite.profile),
                 )
                 return invite, code
             except sqlite3.IntegrityError:
@@ -103,7 +146,7 @@ class Store:
 
     def active_invites(self, now: float) -> list[Invite]:
         rows = self._db.execute(
-            "SELECT id, label, created_at, expires_at FROM invites "
+            "SELECT id, label, created_at, expires_at, profile FROM invites "
             "WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC",
             (now,),
         )
@@ -112,35 +155,62 @@ class Store:
     def delete_invite(self, invite_id: str) -> bool:
         return self._db.execute("DELETE FROM invites WHERE id = ? AND used_at IS NULL", (invite_id,)).rowcount > 0
 
-    def redeem(self, code_text: object, device_info: dict, approve_required: bool, now: float) -> tuple[Device, str]:
-        """Exchange an invite code for a new device and its token.
+    def check_invite(self, code_text: object, device_info: dict, now: float) -> Invite:
+        """The invite a pairing request would use, without using it up.
 
-        Wrong, used and expired codes get the same answer, so the reply
-        doesn't reveal which codes exist.
+        Raises PairingError for a code that won't work, or a device that
+        can't use it. Wrong, used and expired codes get the same answer, so
+        the reply doesn't reveal which codes exist.
         """
         code = normalize_code(code_text)
-        invalid = PairingError("invalid_code", "That invite code isn't valid. Codes work once and expire; ask for a new one.")
         if code is None:
-            raise invalid
-        profile = sanitize_profile(device_info.get("profile") or device_info.get("name") or "")
+            raise _invalid()
+        profile = device_profile(device_info)
+        row = self._db.execute(
+            "SELECT id, label, created_at, expires_at, profile FROM invites "
+            "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+            (hash_secret(code), now),
+        ).fetchone()
+        if row is None:
+            raise _invalid()
+        invite = Invite(**dict(row))
+        if invite.profile and profile != invite.profile:
+            raise PairingError(
+                "profile_mismatch",
+                f"This invite is for the device that reports as sensor.gsa_{invite.profile}. Change this "
+                f"device's name to match, then pair again. The invite still works.",
+                status=409,
+            )
+        clash = self._db.execute(
+            "SELECT label FROM devices WHERE profile = ? AND revoked_at IS NULL", (profile,)
+        ).fetchone()
+        if clash is not None:
+            raise PairingError(
+                "profile_in_use",
+                f"The device \"{clash['label']}\" already reports as \"{profile}\". Revoke it in the "
+                "Server first, or give this Agent a different device name.",
+                status=409,
+            )
+        return invite
+
+    def redeem(self, code_text: object, device_info: dict, approve_required: bool, now: float,
+               takes_over: bool = False) -> tuple[Device, str]:
+        """Exchange an invite code for a new device and its token.
+
+        Checks everything check_invite() does again, inside the transaction,
+        so two requests can't both use one code.
+        """
+        code = normalize_code(code_text)
+        if code is None:
+            raise _invalid()
+        profile = device_profile(device_info)
         self._db.execute("BEGIN IMMEDIATE")
         try:
+            self.check_invite(code_text, device_info, now)
             row = self._db.execute(
                 "SELECT id, label FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
                 (hash_secret(code), now),
             ).fetchone()
-            if row is None:
-                raise invalid
-            clash = self._db.execute(
-                "SELECT label FROM devices WHERE profile = ? AND revoked_at IS NULL", (profile,)
-            ).fetchone()
-            if clash is not None:
-                raise PairingError(
-                    "profile_in_use",
-                    f"The device \"{clash['label']}\" already reports as \"{profile}\". Revoke it in the "
-                    "Server first, or give this Agent a different device name.",
-                    status=409,
-                )
             token = new_device_token()
             device = Device(
                 id=uuid.uuid4().hex,
@@ -152,12 +222,13 @@ class Store:
                 last_seen=None,
                 approved=not approve_required,
                 revoked=False,
+                takes_over=takes_over,
             )
             self._db.execute(
-                "INSERT INTO devices (id, label, profile, token_hash, agent, version, created_at, approved, invite_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO devices (id, label, profile, token_hash, agent, version, created_at, approved, "
+                "invite_id, takes_over) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (device.id, device.label, device.profile, hash_secret(token), device.agent, device.version,
-                 device.created_at, int(device.approved), row["id"]),
+                 device.created_at, int(device.approved), row["id"], int(takes_over)),
             )
             self._db.execute("UPDATE invites SET used_at = ?, device_id = ? WHERE id = ?", (now, device.id, row["id"]))
             self._db.execute("COMMIT")
@@ -211,9 +282,45 @@ class Store:
 
     def delete_device(self, device_id: str) -> bool:
         """Remove a revoked device from the list."""
-        return self._db.execute(
+        deleted = self._db.execute(
             "DELETE FROM devices WHERE id = ? AND revoked_at IS NOT NULL", (device_id,)
         ).rowcount > 0
+        if deleted:
+            self._db.execute("DELETE FROM retained WHERE device_id = ?", (device_id,))
+        return deleted
+
+    # --- stored (retained) messages --------------------------------------
+
+    def record_retained(self, device_id: str, topic: str, size: int) -> str | None:
+        """Note a retained publish before it's sent. Returns why it would
+        exceed the device's quota (and records nothing), or None.
+
+        An empty payload removes the stored message, so it frees its space.
+        """
+        if size == 0:
+            self._db.execute("DELETE FROM retained WHERE device_id = ? AND topic = ?", (device_id, topic))
+            return None
+        count, total = self._db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM retained WHERE device_id = ? AND topic != ?",
+            (device_id, topic),
+        ).fetchone()
+        if count + 1 > MAX_RETAINED_TOPICS:
+            return f"This device already keeps {count} stored messages, the most allowed."
+        if total + size > MAX_RETAINED_BYTES:
+            return f"This device's stored messages would pass {MAX_RETAINED_BYTES // (1024 * 1024)} MiB."
+        self._db.execute(
+            "INSERT INTO retained (device_id, topic, size) VALUES (?, ?, ?) "
+            "ON CONFLICT (device_id, topic) DO UPDATE SET size = excluded.size",
+            (device_id, topic, size),
+        )
+        return None
+
+    def retained_usage(self, device_id: str) -> tuple[int, int]:
+        """(stored messages, bytes) this device keeps on the broker."""
+        count, total = self._db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM retained WHERE device_id = ?", (device_id,)
+        ).fetchone()
+        return count, total
 
     @staticmethod
     def _device(row: sqlite3.Row) -> Device:
@@ -227,4 +334,5 @@ class Store:
             last_seen=row["last_seen"],
             approved=bool(row["approved"]),
             revoked=row["revoked_at"] is not None,
+            takes_over=bool(row["takes_over"]),
         )

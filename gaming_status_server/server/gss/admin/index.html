@@ -42,6 +42,10 @@
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
   .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
   .empty { color: var(--muted); margin: 0; }
+  .hint { font-size: 13px; margin: 8px 0 0; }
+  .warning { color: var(--warn); font-size: 13px; margin-top: 4px; }
+  .copy-status { margin-left: 8px; font-size: 13px; }
+  .copy-status.ok { color: var(--ok); } .copy-status.bad { color: var(--warn); }
   @media (max-width: 640px) { .invite { grid-template-columns: 1fr; } .hide-narrow { display: none; } }
 </style>
 </head>
@@ -54,9 +58,12 @@
   <section>
     <h2>Invite a device</h2>
     <form id="invite-form">
-      <input type="text" id="invite-label" maxlength="60" placeholder="Device name, for example Sam's laptop" aria-label="Device name">
+      <input type="text" id="invite-label" maxlength="60" placeholder="Who it's for, for example Sam's laptop" aria-label="Who the invite is for">
+      <input type="text" id="invite-device-name" maxlength="60" placeholder="Its device name in the Agent (optional)" aria-label="Device name it must use (optional)">
       <button class="primary" type="submit">Create invite</button>
     </form>
+    <p class="muted hint">Set the device name to let only that device use the invite. Use it for one of your own
+      computers switching from MQTT: it then takes over its existing sensor without needing your approval.</p>
     <div id="invite-result" hidden>
       <div class="invite">
         <div>
@@ -65,7 +72,8 @@
           <div id="invite-link-row">
             <p class="muted" style="margin:12px 0 0">Invite link: paste this into Gaming Status Agent</p>
             <div class="link" id="invite-link"></div>
-            <p style="margin:8px 0 0"><button type="button" id="copy-link">Copy link</button></p>
+            <p style="margin:8px 0 0"><button type="button" id="copy-link">Copy link</button>
+              <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span></p>
           </div>
           <p class="muted" id="invite-expiry" style="margin:12px 0 0"></p>
         </div>
@@ -125,6 +133,14 @@ function ago(seconds) {
   return new Date(seconds * 1000).toLocaleDateString();
 }
 
+// The agent field holds the client's id from its hello ("windows", "linux",
+// "decky", ...). Show the names people know; capitalize anything else.
+const AGENT_NAMES = {windows: 'Windows', linux: 'Linux', decky: 'Decky', macos: 'macOS', try_client: 'Test client'};
+function agentName(agent) {
+  if (!agent) return '';
+  return AGENT_NAMES[agent.toLowerCase()] || agent.charAt(0).toUpperCase() + agent.slice(1);
+}
+
 function when(seconds) {
   return new Date(seconds * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
 }
@@ -170,9 +186,15 @@ function render() {
       : d.online ? ['Online', 'online'] : ['Offline', 'offline'];
     const statusCell = el('td');
     statusCell.append(el('span', status[0], `pill ${status[1]}`));
+    if (d.takes_over && !d.revoked) {
+      statusCell.append(el('div', d.approved
+        ? 'Took over an existing sensor'
+        : `Uses the name of an existing sensor (sensor.gsa_${d.profile}). Approve only if it's that computer.`,
+        'warning'));
+    }
     tr.append(statusCell);
     tr.append(el('td', d.profile, 'hide-narrow'));
-    tr.append(el('td', [d.agent, d.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
+    tr.append(el('td', [agentName(d.agent), d.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
     // While connected, the device is being seen right now; last_seen only
     // changes when it sends something or disconnects.
     tr.append(el('td', d.online ? 'Now' : ago(d.last_seen), 'hide-narrow muted'));
@@ -202,7 +224,7 @@ function render() {
   document.getElementById('invites-empty').hidden = invites.length !== 0;
   for (const i of invites) {
     const tr = el('tr');
-    tr.append(el('td', i.label));
+    tr.append(el('td', i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label));
     tr.append(el('td', when(i.expires_at), 'muted'));
     const actions = el('td', null, 'actions');
     actions.append(button('Cancel', async () => { state = await api(`api/invites/${i.id}/delete`, {}); render(); }, 'danger'));
@@ -219,19 +241,24 @@ async function refresh() {
 document.getElementById('invite-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = document.getElementById('invite-label');
+  const deviceName = document.getElementById('invite-device-name');
   const submit = event.target.querySelector('button');
   submit.disabled = true;
   try {
-    const result = await api('api/invites', {label: input.value});
+    const result = await api('api/invites', {label: input.value, device_name: deviceName.value});
     document.getElementById('invite-code').textContent = result.code;
     document.getElementById('invite-link-row').hidden = !result.link;
     document.getElementById('invite-link').textContent = result.link || '';
     // The QR code is an SVG the Server generated from its own invite link.
     document.getElementById('invite-qr').innerHTML = result.qr_svg || '';
     document.getElementById('invite-expiry').textContent =
-      `For ${result.invite.label}. Works once, until ${when(result.invite.expires_at)}. It's shown only now.`;
+      `For ${result.invite.label}` +
+      (result.invite.profile ? `, only for the device that reports as sensor.gsa_${result.invite.profile}` : '') +
+      `. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
+      'Anyone with the link can use it until then, so send it only to that person.';
     document.getElementById('invite-result').hidden = false;
     input.value = '';
+    deviceName.value = '';
     await refresh();
   } catch (err) {
     showError(err.message);
@@ -240,10 +267,49 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
   }
 });
 
+// navigator.clipboard needs HTTPS, and Home Assistant is often reached over
+// plain http, so fall back to the older copy command before giving up.
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).then(() => true, () => legacyCopy(text));
+  }
+  return Promise.resolve(legacyCopy(text));
+}
+
+function legacyCopy(text) {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.append(area);
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { copied = false; }
+  area.remove();
+  return copied;
+}
+
+let copyTimer;
 document.getElementById('copy-link').addEventListener('click', async () => {
-  const text = document.getElementById('invite-link').textContent;
-  try { await navigator.clipboard.writeText(text); }
-  catch { prompt('Copy the invite link', text); }
+  const link = document.getElementById('invite-link');
+  const status = document.getElementById('copy-status');
+  const copied = await copyText(link.textContent);
+  if (copied) {
+    status.textContent = '✓ Copied';
+    status.className = 'copy-status ok';
+  } else {
+    // Select the link so it only takes Ctrl+C (or ⌘C) to copy it.
+    const range = document.createRange();
+    range.selectNodeContents(link);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    status.textContent = "Couldn't copy. The link is selected: press Ctrl+C (⌘C on a Mac).";
+    status.className = 'copy-status bad';
+  }
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => { status.textContent = ''; }, copied ? 3000 : 10000);
 });
 
 refresh();

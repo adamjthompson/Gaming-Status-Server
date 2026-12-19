@@ -116,11 +116,13 @@ def create_admin_app(
             "last_seen": device.last_seen,
             "approved": device.approved,
             "revoked": device.revoked,
+            "takes_over": device.takes_over,
             "online": relay.online(device.id),
         }
 
     def invite_json(invite: Invite) -> dict:
-        return {"id": invite.id, "label": invite.label, "created_at": invite.created_at, "expires_at": invite.expires_at}
+        return {"id": invite.id, "label": invite.label, "created_at": invite.created_at,
+                "expires_at": invite.expires_at, "profile": invite.profile}
 
     def status() -> dict:
         return {
@@ -155,7 +157,8 @@ def create_admin_app(
 
     async def create_invite(request: web.Request) -> web.Response:
         body = await read_json(request)
-        invite, code = store.create_invite(str(body.get("label") or ""), settings.invite_hours, clock())
+        invite, code = store.create_invite(str(body.get("label") or ""), settings.invite_hours, clock(),
+                                           str(body.get("device_name") or ""))
         shown = format_code(code)
         link = f"{settings.public_url}/pair/{shown}" if settings.public_url else None
         qr_svg = segno.make(link, error="m").svg_inline(scale=5, dark="#111", light="#fff") if link else None

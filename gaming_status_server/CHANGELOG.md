@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+Security improvements, before Gaming Status Agent and Gaming Status for Decky support the Server.
+
+- **Invites can name the device.** The optional **Device name** fixes the sensor the device must report as. A device with another name is told which name to use, and the invite stays valid.
+- **Taking over an existing sensor needs your approval,** unless the invite named that device. The device list warns that such a device uses the name of an existing sensor.
+- **Each device can only use its own exact sensor and update IDs.** Before, a device named `steam` could also claim `sensor.gsa_steam_deck`.
+- **Devices can't add links or pictures** to their sensors or update entities. Update links must point to Gaming Status Agent's GitHub releases.
+- **Limits on each device:** message size by topic, sending speed (a fast device is slowed down, not disconnected), and how much it stores on your broker.
+- The web UI confirms when the invite link has been copied. If the browser won't allow copying, it selects the link and says how to copy it.
+- The device list names each device's platform properly: Windows, Linux, or Decky.
+- The invite screen says that an invite link works like a password until it's used.
+
 ## 0.1.2
 
 - For Gaming Status Agent's upcoming Server support: the Server tells a device whether a command was stored on the broker or sent just now, so a leftover Install command can't update the Agent, and it reports its version to connected devices.

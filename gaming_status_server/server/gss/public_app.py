@@ -20,7 +20,7 @@ from aiohttp import web
 from . import PROTOCOL_VERSION
 from .ratelimit import FailureLimiter
 from .relay import Relay
-from .store import PairingError, Store
+from .store import PairingError, Store, device_profile
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -117,7 +117,14 @@ def create_public_app(
             return web.json_response({"error": "bad_request", "message": "Send a JSON object."}, status=400)
         device_info = body.get("device") if isinstance(body.get("device"), dict) else {}
         try:
-            device, token = store.redeem(body.get("code"), device_info, approve_required(), now)
+            invite = store.check_invite(body.get("code"), device_info, now)
+            # A device pairing under the name of a sensor Home Assistant
+            # already has would take that sensor over: a household computer
+            # switching to the Server, or someone else claiming its name.
+            # Unless the invite's creator fixed that name, the owner decides.
+            takes_over = await relay.sensor_exists(device_profile(device_info))
+            needs_approval = approve_required() or (takes_over and not invite.profile)
+            device, token = store.redeem(body.get("code"), device_info, needs_approval, now, takes_over)
         except PairingError as err:
             if err.code == "invalid_code":
                 limiter.record_failure(address, now)

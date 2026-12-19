@@ -43,7 +43,11 @@ The web UI lists every paired device with its status:
 - **Waiting for approval**: paired, but waiting for you to choose **Approve** (only when **Approve new devices** is on).
 - **Revoked**: cut off. Revoking takes effect right away, and the device needs a new invite to reconnect. **Remove** clears a revoked device from the list.
 
-**Reports as** is the name the device's sensor uses. Two devices can't report as the same name. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
+- **Uses the name of an existing sensor**: shown with **Waiting for approval** when the device reports as a sensor Home Assistant already has, such as a computer that used to connect over MQTT. Approve it only if that's the computer you expect. After approval, it shows **Took over an existing sensor**.
+
+**Reports as** is the name the device's sensor uses. Two devices can't report as the same name.
+
+**Device name** on an invite (optional) fixes the name the device must report as. Use it when you know the name, especially to move an existing device over: the device can then take over its sensor without waiting for approval, and the invite can't be used for any other sensor. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
 
 ## Security
 
@@ -51,6 +55,9 @@ The web UI lists every paired device with its status:
 - The web UI is only reachable through Home Assistant, which handles login.
 - Each device may only report its own sensor. It can't change other devices' sensors or any other part of Home Assistant.
 - Codes and device keys are stored only as hashes. Wrong codes are rate limited, so guessing one isn't practical.
+- **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, turn on **Approve new devices** or let it expire.
+- A device can't take over a sensor Home Assistant already has unless the invite named it, or you approve it.
+- Devices can't add links or pictures to what Home Assistant shows, and each device has limits on message size, sending speed, and how much it stores on your broker.
 
 ## Without the Home Assistant app store (Container or Core)
 

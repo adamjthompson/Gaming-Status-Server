@@ -22,6 +22,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from . import PROTOCOL_VERSION, __version__
 from .broker import Broker, BrokerSession, Will
 from .store import Device, Store
+from .throttle import Throttle
 from .topics import check_publish, topic_allowed
 
 _LOG = logging.getLogger(__name__)
@@ -79,14 +80,23 @@ class Session:
 
 
 class Relay:
-    def __init__(self, store: Store, broker: Broker, clock: Callable[[], float] = time.time):
+    def __init__(self, store: Store, broker: Broker, clock: Callable[[], float] = time.time,
+                 monotonic: Callable[[], float] = time.monotonic, sleep=asyncio.sleep):
         self._store = store
         self._broker = broker
         self._clock = clock
+        self._monotonic = monotonic
+        self._sleep = sleep
         self._sessions: dict[str, Session] = {}
+        # Kept across reconnects, so reconnecting doesn't reset a device's limit.
+        self._throttles: dict[str, Throttle] = {}
 
     def online(self, device_id: str) -> bool:
         return device_id in self._sessions
+
+    async def sensor_exists(self, profile: str) -> bool:
+        """Whether Home Assistant already has a sensor for this profile."""
+        return await self._broker.sensor_exists(profile)
 
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE)
@@ -150,6 +160,7 @@ class Relay:
             })
             reader = asyncio.create_task(self._forward_messages(broker, ws))
             subscriptions: set[str] = set()
+            throttle = self._throttles.setdefault(device.id, Throttle(self._monotonic()))
 
             async for raw in ws:
                 if raw.type != WSMsgType.TEXT:
@@ -160,6 +171,9 @@ class Relay:
                 if now - last_seen >= SEEN_INTERVAL:
                     self._store.seen(device.id, now)
                     last_seen = now
+                wait = throttle.delay(len(raw.data), self._monotonic())
+                if wait > 0:
+                    await self._sleep(wait)
                 try:
                     msg = json.loads(raw.data)
                     if not isinstance(msg, dict):
@@ -237,8 +251,15 @@ class Relay:
             problem = check_publish(device.profile, topic, payload)
             if problem:
                 raise ProtocolError("forbidden", problem)
+            retain = bool(msg.get("retain", False))
+            if retain:
+                # Stored messages stay on Home Assistant's disk, so each device
+                # gets a quota (see store.py).
+                problem = self._store.record_retained(device.id, topic, len(payload))
+                if problem:
+                    raise ProtocolError("quota", problem)
             qos = 1 if msg.get("qos", 1) else 0
-            await broker.publish(topic, payload, qos, bool(msg.get("retain", False)))
+            await broker.publish(topic, payload, qos, retain)
             return {"type": "ack", "id": msg["id"]} if "id" in msg else None
         if kind in ("subscribe", "unsubscribe"):
             topic = msg.get("topic")

@@ -36,12 +36,21 @@ Content-Type: application/json
 
 Store the token encrypted (Windows: DPAPI, as the MQTT password is stored today). It doesn't expire; the Server's owner can revoke it.
 
+**`approved` can be `false`.** The device is then paired but waits for the Server's owner. Connecting closes with 4003 until they approve it. This happens when:
+
+- the owner turned on **Approve new devices**;
+- Home Assistant already has a sensor for this profile (`homeassistant/sensor/gsa_<profile>/config` is on the broker), and the invite didn't name this device. A leaked invite then can't take over someone's existing sensor without the owner noticing;
+- the Server couldn't check the broker for an existing sensor.
+
+Tell the user it's waiting for approval, and keep the token.
+
 **Errors:** every error is JSON, `{"error": "<code>", "message": "<text to show the user>"}`.
 
 | Status | `error` | Meaning |
 |---|---|---|
 | 400 | `invalid_code` | Wrong, used, or expired code. These are deliberately indistinguishable. |
 | 409 | `profile_in_use` | Another active device reports as this profile. |
+| 409 | `profile_mismatch` | The invite names a device (`sensor.gsa_<profile>`), and this device reports as another one. The invite isn't used up: show the message, which names the expected sensor, and let the user change the device name and try again. |
 | 429 | `too_many_attempts` | Too many wrong codes. Wait for `Retry-After` seconds. |
 | 415 / 400 | `bad_request` | Not a JSON object. |
 
@@ -89,7 +98,16 @@ The Server answers:
 | `ping` | | `pong` |
 | `bye` | | The Server closes the connection **without** publishing the will. Send it after publishing your own Offline state on a clean exit. |
 
-`ack` looks like `{"type": "ack", "id": 7}`. A refused message gets `{"type": "error", "id": 7, "code": "forbidden", "message": "…"}`, and the connection stays open. Error codes: `forbidden`, `bad_request`, `too_many_subscriptions` (at most 16).
+`ack` looks like `{"type": "ack", "id": 7}`. A refused message gets `{"type": "error", "id": 7, "code": "forbidden", "message": "…"}`, and the connection stays open. Error codes:
+
+- `forbidden`: the topic isn't the device's own, or the payload breaks one of the rules under Topics.
+- `too_large`: the payload is over the limit for that topic (see Topics).
+- `quota`: the device has stored too much on the broker (see Topics).
+- `bad_request`, `too_many_subscriptions` (at most 16).
+
+### Sending speed
+
+The Server relays at most about 20 messages and 512 KiB a second from each device, after an allowance of 500 messages and 16 MiB. A device that sends faster isn't disconnected: the Server waits before reading its next message, so sends and `ack`s slow down. The allowances cover the Agent's bursts, such as a full set of Ubisoft icons after connecting.
 
 ### Messages from the Server
 
@@ -166,7 +184,24 @@ gaming_status_agent/<profile>/…
 The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/config` and `homeassistant/update/gsa_<profile>/config`):
 
 - Every topic in them (`state_topic`, `command_topic`, `json_attributes_topic`, availability topics, abbreviated forms, and `~` substitutions) must be inside the device's topics.
-- `unique_id`, `default_entity_id`, and `object_id` must be `gsa_<profile>` or start with `gsa_<profile>_`.
-- `device.identifiers` must be `gsa_client_<profile>` (or start with `gsa_client_<profile>_`), and `device.connections` isn't allowed.
+- IDs must be exactly the device's own. A longer ID isn't allowed, so device `steam` can't claim `sensor.gsa_steam_deck`:
+
+  | | Sensor config | Update config |
+  |---|---|---|
+  | `unique_id` | `gsa_<profile>` | `gsa_<profile>_update` |
+  | `default_entity_id` | `sensor.gsa_<profile>` | `update.gsa_<profile>` |
+  | `object_id` | `gsa_<profile>` | `gsa_<profile>` |
+  | `device.identifiers` | `gsa_client_<profile>` | `gsa_client_<profile>` |
+
+- No links or pictures: `entity_picture`, `release_url`, `device.configuration_url`, `device.via_device`, and their abbreviated forms aren't allowed, nor is `device.connections`.
+
+State payloads are checked too:
+
+- **Sensor state** (`homeassistant/sensor/gsa_<profile>/state`): if it's a JSON object, it can't set `entity_picture`.
+- **Update state** (`homeassistant/update/gsa_<profile>/state`): a JSON object with only `installed_version`, `latest_version`, `title`, `release_summary`, `release_url`, `in_progress`, and `update_percentage`. `release_url` must start with `https://github.com/adamjthompson/Gaming-Status-Agent/`, and `title` and `release_summary` can't contain links.
+
+Size limits per payload: 16 KiB for discovery configs, 64 KiB for other `homeassistant/…` topics, 256 KiB for Ubisoft icons, and 1 MiB for anything else under `gaming_status_agent/<profile>/`.
+
+Retained messages stay on the broker, so each device may keep at most 20,000 retained topics and 256 MiB in all. A retained empty payload removes a topic and frees its space.
 
 An empty payload (removing an entity) is always allowed.

@@ -8,6 +8,9 @@ connected to MQTT directly.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import secrets
 import ssl
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
@@ -15,6 +18,8 @@ from typing import AsyncIterator, Protocol
 import aiomqtt
 
 from .config import MqttSettings
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -36,6 +41,7 @@ class BrokerSession(Protocol):
 
 class Broker(Protocol):
     def session(self, client_id: str, will: Will | None) -> BrokerSession: ...
+    async def sensor_exists(self, profile: str) -> bool: ...
 
 
 def _payload_bytes(payload: object) -> bytes:
@@ -46,22 +52,26 @@ def _payload_bytes(payload: object) -> bytes:
     return str(payload).encode("utf-8")
 
 
+def _client(settings: MqttSettings, client_id: str, will: Will | None = None) -> aiomqtt.Client:
+    tls_context = None
+    if settings.tls:
+        tls_context = ssl.create_default_context(cafile=settings.ca_cert or None)
+    return aiomqtt.Client(
+        hostname=settings.host,
+        port=settings.port,
+        username=settings.username,
+        password=settings.password,
+        identifier=client_id,
+        keepalive=30,
+        tls_context=tls_context,
+        will=aiomqtt.Will(will.topic, will.payload, qos=will.qos, retain=will.retain) if will else None,
+    )
+
+
 class MqttSession:
     def __init__(self, settings: MqttSettings, client_id: str, will: Will | None):
         self._will = will
-        tls_context = None
-        if settings.tls:
-            tls_context = ssl.create_default_context(cafile=settings.ca_cert or None)
-        self._client = aiomqtt.Client(
-            hostname=settings.host,
-            port=settings.port,
-            username=settings.username,
-            password=settings.password,
-            identifier=client_id,
-            keepalive=30,
-            tls_context=tls_context,
-            will=aiomqtt.Will(will.topic, will.payload, qos=will.qos, retain=will.retain) if will else None,
-        )
+        self._client = _client(settings, client_id, will)
         self._started = False
 
     async def start(self) -> None:
@@ -100,3 +110,28 @@ class MqttBroker:
 
     def session(self, client_id: str, will: Will | None) -> MqttSession:
         return MqttSession(self._settings, client_id, will)
+
+    async def sensor_exists(self, profile: str, timeout: float = 2.0) -> bool:
+        """Whether Home Assistant already has this profile's sensor: its
+        discovery config is stored on the broker, from an Agent connected
+        directly or from an earlier pairing.
+
+        If the broker can't be asked, the answer is yes, so a new device
+        waits for approval rather than slipping through.
+        """
+        topic = f"homeassistant/sensor/gsa_{profile}/config"
+        try:
+            async with _client(self._settings, f"gss-check-{secrets.token_hex(4)}") as client:
+                await client.subscribe(topic, qos=0)
+                try:
+                    async with asyncio.timeout(timeout):
+                        async for message in client.messages:
+                            # Only the topic asked for: some brokers also replay
+                            # other stored messages to a new client.
+                            if message.topic.value == topic and message.payload:
+                                return True
+                except TimeoutError:
+                    return False
+        except Exception as err:  # noqa: BLE001 - any failure means "can't tell"
+            _LOG.warning("Couldn't check for an existing sensor for %s: %s", profile, err)
+        return True

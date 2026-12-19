@@ -10,7 +10,8 @@ uses over MQTT today:
 
 Home Assistant discovery configs are checked too, so a device can't create
 an entity that reads or commands another device's topics, or claim another
-device's unique IDs.
+device's IDs. A device can't put links or pictures into what Home Assistant
+shows, and each kind of message has a size limit.
 """
 
 from __future__ import annotations
@@ -19,6 +20,23 @@ import json
 import re
 
 MAX_TOPIC_LENGTH = 256
+
+# Size limits by topic. Discovery configs and states are small; the Ubisoft
+# library is the largest message, and the Agent sends icons of up to 256 KiB.
+MAX_CONFIG = 16 * 1024
+MAX_STATE = 64 * 1024
+MAX_ICON = 256 * 1024
+MAX_LIBRARY = 1024 * 1024
+
+# Keys that make Home Assistant show a picture or a link. A device could use
+# them to show a fake "update available" link, or a picture that tells
+# another site who opened the dashboard. The agents don't send any of them,
+# except the update entity's release_url, which must be an Agent release.
+_LINK_KEYS = {"entity_picture", "ent_pic", "configuration_url", "cu", "release_url", "rel_u",
+              "via_device", "via_device_id"}
+RELEASE_URL_PREFIX = "https://github.com/adamjthompson/Gaming-Status-Agent/"
+_UPDATE_STATE_KEYS = {"installed_version", "latest_version", "title", "release_summary",
+                      "release_url", "in_progress", "update_percentage"}
 
 # Discovery keys that name a topic: the full forms end in "_topic", their
 # abbreviations end in "_t", and availability entries use "topic" or "t".
@@ -58,16 +76,71 @@ def topic_allowed(profile: str, topic: object) -> bool:
     return False
 
 
+def max_payload(profile: str, topic: str) -> int:
+    """The largest payload a device may publish to one of its topics."""
+    if topic in discovery_config_topics(profile):
+        return MAX_CONFIG
+    if topic.startswith(f"gaming_status_agent/{profile}/ubisoft/icon/"):
+        return MAX_ICON
+    if topic.startswith(f"gaming_status_agent/{profile}/"):
+        return MAX_LIBRARY
+    return MAX_STATE
+
+
 def check_publish(profile: str, topic: object, payload: bytes) -> str | None:
     """None if the device may publish this, otherwise the reason it may not."""
     if not topic_allowed(profile, topic):
         return "That topic belongs to another device or isn't a Gaming Status Agent topic."
-    if topic in discovery_config_topics(profile) and payload:
-        return _check_discovery(profile, payload)
+    limit = max_payload(profile, topic)
+    if len(payload) > limit:
+        return f"That message is too large for {topic} (at most {limit // 1024} KiB)."
+    if not payload:
+        return None  # removing an entity or a stored message is always allowed
+    if topic in discovery_config_topics(profile):
+        return _check_discovery(profile, topic, payload)
+    if topic == f"homeassistant/update/gsa_{profile}/state":
+        return _check_update_state(payload)
+    if topic.startswith(f"homeassistant/sensor/gsa_{profile}/"):
+        return _check_sensor_state(payload)
     return None
 
 
-def _check_discovery(profile: str, payload: bytes) -> str | None:
+def _json_object(payload: bytes) -> dict | None:
+    try:
+        value = json.loads(payload)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _check_sensor_state(payload: bytes) -> str | None:
+    # The sensor's attributes come from this JSON, and Home Assistant shows an
+    # entity_picture attribute as the entity's picture.
+    state = _json_object(payload)
+    if state is not None and any(str(key).lower() in _LINK_KEYS for key in state):
+        return "The state can't set a picture or a link."
+    return None
+
+
+def _check_update_state(payload: bytes) -> str | None:
+    state = _json_object(payload)
+    if state is None:
+        return "The update entity's state must be a JSON object."
+    unknown = set(state) - _UPDATE_STATE_KEYS
+    if unknown:
+        return f"The update entity's state can't include {', '.join(sorted(map(str, unknown)))}."
+    url = state.get("release_url")
+    if url is not None and not (isinstance(url, str) and url.startswith(RELEASE_URL_PREFIX)):
+        return "The update entity's release_url must be a Gaming Status Agent release on GitHub."
+    for key in ("title", "release_summary"):
+        text = state.get(key)
+        if text is not None and (not isinstance(text, str) or len(text) > 255
+                                 or "://" in text or "](" in text or "<" in text):
+            return f"The update entity's {key} must be short plain text, without links."
+    return None
+
+
+def _check_discovery(profile: str, topic: str, payload: bytes) -> str | None:
     try:
         config = json.loads(payload)
     except ValueError:
@@ -82,14 +155,23 @@ def _check_discovery(profile: str, payload: bytes) -> str | None:
     problem = _check_topics(profile, config, base)
     if problem:
         return problem
+    if _has_link_key(config):
+        return "The discovery config can't set a picture, a link, or a parent device."
 
+    # Exactly the IDs the Agent uses. Anything looser lets one device claim
+    # another's: "steam" could take sensor.gsa_steam_deck.
+    platform = "update" if topic.startswith("homeassistant/update/") else "sensor"
+    own_unique_id = f"gsa_{profile}_update" if platform == "update" else f"gsa_{profile}"
     unique_id = config.get("unique_id", config.get("uniq_id"))
-    if unique_id is not None and not _owned(str(unique_id), f"gsa_{profile}"):
-        return "The discovery config's unique_id belongs to another device."
-    for key in ("default_entity_id", "object_id", "obj_id"):
+    if unique_id is not None and str(unique_id) != own_unique_id:
+        return f"The discovery config's unique_id must be {own_unique_id}."
+    entity_id = config.get("default_entity_id")
+    if entity_id is not None and str(entity_id) != f"{platform}.gsa_{profile}":
+        return f"The discovery config's default_entity_id must be {platform}.gsa_{profile}."
+    for key in ("object_id", "obj_id"):
         value = config.get(key)
-        if value is not None and not _owned(str(value).split(".", 1)[-1], f"gsa_{profile}"):
-            return f"The discovery config's {key} belongs to another device."
+        if value is not None and str(value) != f"gsa_{profile}":
+            return f"The discovery config's {key} must be gsa_{profile}."
 
     device = config.get("device", config.get("dev"))
     if device is not None:
@@ -98,13 +180,19 @@ def _check_discovery(profile: str, payload: bytes) -> str | None:
         identifiers = device.get("identifiers", device.get("ids", []))
         if isinstance(identifiers, str):
             identifiers = [identifiers]
-        if not isinstance(identifiers, list) or not all(
-            _owned(str(i), f"gsa_client_{profile}") for i in identifiers
-        ):
-            return "The discovery config's device identifiers belong to another device."
+        if not isinstance(identifiers, list) or any(str(i) != f"gsa_client_{profile}" for i in identifiers):
+            return f"The discovery config's device identifiers must be gsa_client_{profile}."
         if device.get("connections", device.get("cns")):
             return "The discovery config's device can't list connections."
     return None
+
+
+def _has_link_key(node: object) -> bool:
+    if isinstance(node, dict):
+        return any(str(key) in _LINK_KEYS or _has_link_key(value) for key, value in node.items())
+    if isinstance(node, list):
+        return any(_has_link_key(item) for item in node)
+    return False
 
 
 def _check_topics(profile: str, node: object, base: str | None) -> str | None:
@@ -136,8 +224,3 @@ def _expand(topic: str, base: str | None) -> str:
     if topic.endswith("~"):
         return topic[:-1] + base
     return topic
-
-
-def _owned(value: str, owner: str) -> bool:
-    """value is owner itself or owner followed by _ (gsa_bob, gsa_bob_update, not gsa_bobby)."""
-    return value == owner or value.startswith(owner + "_")

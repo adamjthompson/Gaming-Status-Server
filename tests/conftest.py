@@ -49,9 +49,14 @@ class FakeBroker:
         self.down = False
         self.sessions: list[FakeSession] = []
         self.published: list[tuple[str, bytes, bool]] = []
+        # Profiles whose sensor Home Assistant already has.
+        self.existing_sensors: set[str] = set()
 
     def session(self, client_id, will):
         return FakeSession(self, client_id, will)
+
+    async def sensor_exists(self, profile: str) -> bool:
+        return self.down or profile in self.existing_sensors
 
 
 class Clock:
