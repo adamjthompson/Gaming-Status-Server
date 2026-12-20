@@ -117,6 +117,8 @@ def create_admin_app(
             "approved": device.approved,
             "revoked": device.revoked,
             "takes_over": device.takes_over,
+            "paused": device.paused,
+            "revoked_at": device.revoked_at,
             "online": relay.online(device.id),
         }
 
@@ -183,6 +185,12 @@ def create_admin_app(
             await relay.revoke(device_id)
         elif action == "approve":
             store.approve(device_id)
+        elif action == "pause":
+            if not store.pause(device_id, clock()):
+                return web.json_response({"error": "Only an approved device can be paused."}, status=400)
+            await relay.pause(device_id)
+        elif action == "resume":
+            store.resume(device_id)
         elif action == "rename":
             body = await read_json(request)
             if not store.rename(device_id, str(body.get("label") or "")):

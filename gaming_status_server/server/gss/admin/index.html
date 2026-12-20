@@ -41,6 +41,9 @@
   .muted { color: var(--muted); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
   .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
+  .pill.paused { color: var(--muted); border-style: dashed; }
+  /* Pause and Resume share one button; a fixed width keeps the row from shifting. */
+  button.toggle { min-width: 6.5em; }
   .empty { color: var(--muted); margin: 0; }
   .hint { font-size: 13px; margin: 8px 0 0; }
   .warning { color: var(--warn); font-size: 13px; margin-top: 4px; }
@@ -117,6 +120,9 @@ async function api(path, body) {
   return data;
 }
 
+// Revoked devices are removed automatically after this many days (see store.py).
+const REVOKED_KEEP_DAYS = 30;
+
 function el(tag, text, cls) {
   const node = document.createElement(tag);
   if (text !== undefined && text !== null) node.textContent = text;
@@ -183,7 +189,7 @@ function render() {
     const tr = el('tr');
     tr.append(el('td', d.label));
     const status = d.revoked ? ['Revoked', 'revoked'] : !d.approved ? ['Waiting for approval', 'waiting']
-      : d.online ? ['Online', 'online'] : ['Offline', 'offline'];
+      : d.paused ? ['Paused', 'paused'] : d.online ? ['Online', 'online'] : ['Offline', 'offline'];
     const statusCell = el('td');
     statusCell.append(el('span', status[0], `pill ${status[1]}`));
     if (d.takes_over && !d.revoked) {
@@ -191,6 +197,9 @@ function render() {
         ? 'Took over an existing sensor'
         : `Uses the name of an existing sensor (sensor.gsa_${d.profile}). Approve only if it's that computer.`,
         'warning'));
+    }
+    if (d.revoked && d.revoked_at) {
+      statusCell.append(el('div', `Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`, 'hint muted'));
     }
     tr.append(statusCell);
     tr.append(el('td', d.profile, 'hide-narrow'));
@@ -201,13 +210,23 @@ function render() {
     const actions = el('td', null, 'actions');
     if (!d.revoked) {
       if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
+      // One button, in one place: Pause while active, Resume while paused.
+      if (d.approved) {
+        const toggle = button(d.paused ? 'Resume' : 'Pause', async () => {
+          state = await api(`api/devices/${d.id}/${d.paused ? 'resume' : 'pause'}`, {}); render();
+        }, 'toggle');
+        toggle.title = d.paused
+          ? 'Let this device report again. It reconnects by itself within about a minute.'
+          : 'Stop this device reporting for now. It keeps its pairing, so Resume brings it back without a new invite.';
+        actions.append(toggle);
+      }
       actions.append(button('Rename', async () => {
         const label = prompt('New name for this device', d.label);
         if (label === null) return;
         state = await api(`api/devices/${d.id}/rename`, {label}); render();
       }));
       actions.append(button('Revoke', async () => {
-        if (!confirm(`Revoke "${d.label}"? It stops reporting right away and needs a new invite to reconnect.`)) return;
+        if (!confirm(`Revoke "${d.label}"? It stops reporting right away and needs a new invite to reconnect. To stop it for now and bring it back later, use Pause instead.`)) return;
         state = await api(`api/devices/${d.id}/revoke`, {}); render();
       }, 'danger'));
     } else {

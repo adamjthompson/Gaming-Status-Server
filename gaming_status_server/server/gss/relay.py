@@ -42,6 +42,7 @@ CLOSE_PENDING_APPROVAL = 4003
 CLOSE_REPLACED = 4004
 CLOSE_REVOKED = 4005
 CLOSE_PROTOCOL = 4006
+CLOSE_PAUSED = 4007
 CLOSE_BROKER_UNAVAILABLE = 4010
 
 
@@ -139,6 +140,11 @@ class Relay:
             return ws, None, None, None
         if not device.approved:
             await self._fail(ws, "pending_approval", "Waiting for the Server's owner to approve this device.", CLOSE_PENDING_APPROVAL)
+            return ws, None, None, None
+        if device.paused:
+            # Not a final refusal: the device keeps retrying and reconnects
+            # on its own once the owner resumes it.
+            await self._fail(ws, "paused", "The Server's owner paused this device. It reconnects by itself when they resume it.", CLOSE_PAUSED)
             return ws, None, None, None
 
         try:
@@ -327,6 +333,9 @@ class Relay:
 
     async def revoke(self, device_id: str) -> None:
         await self.disconnect(device_id, "revoked", CLOSE_REVOKED)
+
+    async def pause(self, device_id: str) -> None:
+        await self.disconnect(device_id, "paused", CLOSE_PAUSED)
 
     async def shutdown(self) -> None:
         for device_id in list(self._sessions):

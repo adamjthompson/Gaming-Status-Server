@@ -78,7 +78,7 @@ The first message must be `hello`, within 10 seconds. Connections that haven't s
 }
 ```
 
-The token can be sent as `Authorization: Bearer gss_…` on the upgrade request instead. `will` is the same last will the client would give an MQTT broker. The Server publishes it whenever the connection ends without a `bye`: a dropped network, a missed heartbeat, a revoke, a Server restart, or the Server process dying (the broker then publishes it itself). To change the will, reconnect.
+The token can be sent as `Authorization: Bearer gss_…` on the upgrade request instead. `will` is the same last will the client would give an MQTT broker. The Server publishes it whenever the connection ends without a `bye`: a dropped network, a missed heartbeat, a revoke, a Server restart, or the Server process dying (the broker then publishes it itself), or the owner pausing the device. To change the will, reconnect.
 
 The Server answers:
 
@@ -86,6 +86,8 @@ The Server answers:
 {"type": "welcome", "protocol": 1, "server": {"version": "0.1.2"},
  "device": {"id": "…", "label": "Bob's laptop", "profile": "bob"}, "heartbeat": 30, "max_message": 1048576}
 ```
+
+If the Server refuses the hello, it sends `{"type": "error", "code": "…", "message": "…"}` instead, then closes with one of the codes below. Show the message to the user. The codes are `unauthorized`, `pending_approval`, `paused`, `unsupported_protocol`, `bad_request`, and `broker_unavailable`.
 
 **After every welcome**, publish your discovery configs and current state again, and subscribe again, as you would after an MQTT reconnect. The Server keeps nothing between connections.
 
@@ -131,6 +133,7 @@ The Server sends a WebSocket ping every 30 seconds (`heartbeat` in the welcome) 
 | 4004 | Replaced by a newer connection from the same device | Don't reconnect from this one. |
 | 4005 | Revoked | Stop. Tell the user to pair again. |
 | 4006 | Protocol error (no or bad hello, unsupported protocol, will outside the namespace) | Stop and log it. Retrying won't help. |
+| 4007 | Paused by the Server's owner. The device keeps its token. | Retry every minute or so. It connects again once the owner resumes it. |
 | 4010 | The Server can't reach the MQTT broker | Retry with backoff. |
 | 1001 | The Server is shutting down | Retry with backoff. |
 | anything else | Network trouble | Retry with backoff (for example 1 s doubling to 60 s). |

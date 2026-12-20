@@ -41,9 +41,9 @@ Each invite works once and only for a limited time. An invite's code and link ar
 The web UI lists every paired device with its status:
 
 - **Online** or **Offline**: whether it's connected right now.
-- **Waiting for approval**: paired, but waiting for you to choose **Approve** (only when **Approve new devices** is on).
-- **Revoked**: cut off. Revoking takes effect right away, and the device needs a new invite to reconnect. **Remove** clears a revoked device from the list.
-
+- **Waiting for approval**: paired, but waiting for you to choose **Approve**. This happens when **Approve new devices** is on, or when the device takes over an existing sensor (see below).
+- **Paused**: stopped for now with **Pause**. Its sensor shows Offline, and it keeps its pairing and its name. **Resume** lets it report again: it reconnects by itself within about a minute, with no new invite. The same button switches between **Pause** and **Resume**.
+- **Revoked**: cut off for good. Revoking takes effect right away, and the device needs a new invite to reconnect. Use it when a device is lost or its pairing can't be trusted; use **Pause** to stop a device for a while. A revoked device stays listed for 30 days, then is removed automatically. **Remove** clears it sooner.
 - **Uses the name of an existing sensor**: shown with **Waiting for approval** when the device reports as a sensor Home Assistant already has, such as a computer that used to connect over MQTT. Approve it only if that's the computer you expect. After approval, it shows **Took over an existing sensor**.
 
 **Reports as** is the name the device's sensor uses. Two devices can't report as the same name.

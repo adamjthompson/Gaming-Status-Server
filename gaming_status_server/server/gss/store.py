@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS devices (
     approved    INTEGER NOT NULL,
     revoked_at  REAL,
     invite_id   TEXT,
-    takes_over  INTEGER NOT NULL DEFAULT 0
+    takes_over  INTEGER NOT NULL DEFAULT 0,
+    paused_at   REAL
 );
 CREATE TABLE IF NOT EXISTS retained (
     device_id   TEXT NOT NULL,
@@ -47,7 +48,11 @@ CREATE TABLE IF NOT EXISTS retained (
 _ADDED_COLUMNS = (
     ("invites", "profile", "TEXT"),
     ("devices", "takes_over", "INTEGER NOT NULL DEFAULT 0"),
+    ("devices", "paused_at", "REAL"),
 )
+
+# Revoked devices stay listed this long, then are removed automatically.
+REVOKED_KEEP_SECONDS = 30 * 24 * 60 * 60
 
 # What one device may keep stored (retained) on the broker, which keeps it on
 # Home Assistant's disk. The Ubisoft icons are most of it: one small picture
@@ -91,6 +96,9 @@ class Device:
     revoked: bool
     # It paired under the name of a sensor Home Assistant already had.
     takes_over: bool = False
+    # Paused by the owner: refused until resumed, but keeps its key and name.
+    paused: bool = False
+    revoked_at: float | None = None
 
 
 def _clip(value: object, limit: int) -> str:
@@ -275,6 +283,39 @@ class Store:
             "UPDATE devices SET approved = 1 WHERE id = ? AND revoked_at IS NULL", (device_id,)
         ).rowcount > 0
 
+    def pause(self, device_id: str, now: float) -> bool:
+        """Stop an approved device from reporting until it's resumed."""
+        return self._db.execute(
+            "UPDATE devices SET paused_at = ? WHERE id = ? AND approved = 1 "
+            "AND revoked_at IS NULL AND paused_at IS NULL",
+            (now, device_id),
+        ).rowcount > 0
+
+    def resume(self, device_id: str) -> bool:
+        return self._db.execute(
+            "UPDATE devices SET paused_at = NULL WHERE id = ? AND revoked_at IS NULL AND paused_at IS NOT NULL",
+            (device_id,),
+        ).rowcount > 0
+
+    def remove_old_revoked(self, now: float) -> int:
+        """Remove devices revoked more than REVOKED_KEEP_SECONDS ago."""
+        cutoff = now - REVOKED_KEEP_SECONDS
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute(
+                "DELETE FROM retained WHERE device_id IN "
+                "(SELECT id FROM devices WHERE revoked_at IS NOT NULL AND revoked_at < ?)",
+                (cutoff,),
+            )
+            removed = self._db.execute(
+                "DELETE FROM devices WHERE revoked_at IS NOT NULL AND revoked_at < ?", (cutoff,)
+            ).rowcount
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+        return removed
+
     def revoke(self, device_id: str, now: float) -> bool:
         return self._db.execute(
             "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (now, device_id)
@@ -335,4 +376,6 @@ class Store:
             approved=bool(row["approved"]),
             revoked=row["revoked_at"] is not None,
             takes_over=bool(row["takes_over"]),
+            paused=row["paused_at"] is not None,
+            revoked_at=row["revoked_at"],
         )

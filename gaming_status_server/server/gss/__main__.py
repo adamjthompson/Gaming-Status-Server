@@ -6,6 +6,7 @@ import asyncio
 import logging
 import signal
 import sys
+import time
 
 from aiohttp import web
 
@@ -16,6 +17,9 @@ from .config import ConfigError, load_settings
 from .public_app import create_public_app
 from .relay import Relay
 from .store import Store
+
+# How often revoked devices past their 30 days are removed.
+CLEANUP_INTERVAL = 60 * 60
 
 _LOG = logging.getLogger("gss")
 
@@ -47,6 +51,15 @@ async def run() -> None:
     if not settings.public_url:
         _LOG.warning("No public URL set: invites will show only a code. Set it to your tunnel's address.")
 
+    async def clean_up() -> None:
+        while True:
+            removed = store.remove_old_revoked(time.time())
+            if removed:
+                _LOG.info("Removed %d device(s) revoked more than 30 days ago", removed)
+            await asyncio.sleep(CLEANUP_INTERVAL)
+
+    cleanup = asyncio.create_task(clean_up())
+
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -54,6 +67,7 @@ async def run() -> None:
     await stop.wait()
 
     _LOG.info("Stopping")
+    cleanup.cancel()
     # Devices are shown Offline until they reconnect and report again.
     await relay.shutdown()
     await public.cleanup()

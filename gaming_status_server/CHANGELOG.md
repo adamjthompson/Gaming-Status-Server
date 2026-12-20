@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- **Pause and Resume a device.** **Pause** stops a device reporting right away, and its sensor shows Offline, but it keeps its pairing and its name. **Resume** lets it report again: it reconnects by itself within about a minute, without a new invite. One button switches between the two. Devices running Gaming Status Agent 2026.12.5 or later, or Gaming Status for Decky 0.3.0 or later, handle this without an update.
+- **Revoked devices are removed automatically 30 days after revoking.** The device list shows the date each one leaves. **Remove** still clears one sooner.
+- The Revoke confirmation suggests Pause for stopping a device only for a while.
+
 ## 0.2.1
 
 - **Unfinished connections are limited.** Pairing requests and device connections that haven't identified themselves yet are limited per address and overall, so idle connections can't tie the Server up. Past the limit, the Server answers "busy" and the device tries again shortly.
