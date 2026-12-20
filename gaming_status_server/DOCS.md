@@ -62,6 +62,8 @@ Gaming Status has an optional public page that anyone with the link can view wit
 3. In Gaming Status's public page settings, set **Public page URL** to this Server's public URL, such as `https://gaming.example.com`. Notification links and link previews then point here.
 4. Open `https://gaming.example.com/gaming_status/public`. If **Require private link** is on in Gaming Status, add the key: the link at the top of Gaming Status's public page settings has it.
 
+The Server's bare address, `https://gaming.example.com/`, also opens the page, so it's a shorter link to share. With a private link, add the key to it: `https://gaming.example.com/?key=…`. Without one, anyone who opens the bare address sees the page.
+
 Gaming Status still decides everything about the page: which players appear, what's filtered out, the layout, the theme, and the private link key. The Server passes on only the page's own addresses: the page, its data and scripts, cached artwork in `/local/gaming_status_cache/`, image overrides in `/local/gaming_status/`, and gamerpics. The rest of Home Assistant, including the rest of `/local/`, isn't reachable through the Server. Artwork paths must be image files.
 
 The Server limits each visitor to 120 requests a minute for the page, its data, and its scripts, and 1,200 a minute for images, since a game library can show hundreds of covers. It keeps short-lived copies of the page (10 seconds), its data (30 seconds), scripts and versioned artwork (a day), other artwork (10 minutes), and avatars and gamerpics (30 seconds), so Home Assistant sees only a few requests, however many people are watching. The web UI shows **Public page on** next to the version, and a warning if the Server can't reach Home Assistant.

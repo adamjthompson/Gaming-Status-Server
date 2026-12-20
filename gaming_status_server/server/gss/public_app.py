@@ -1,5 +1,7 @@
 """The public listener: the only part of the Server a tunnel should expose.
 
+  GET  /                  the public page, when it's on (a redirect that
+                          keeps its key); otherwise just the Server's name
   GET  /pair/<code>       what an invite link opens in a browser
   POST /api/v1/pair       exchange an invite code for a device token
   GET  /api/v1/agent      the Agent WebSocket (relay.py)
@@ -16,6 +18,7 @@ from __future__ import annotations
 import html
 import ipaddress
 import time
+from urllib.parse import urlencode
 from typing import Callable
 
 from aiohttp import web
@@ -107,6 +110,14 @@ def create_public_app(
     app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
 
     async def index(request: web.Request) -> web.Response:
+        if page is not None:
+            # A short address to share. Only the page's private-link key is
+            # carried over. Temporary (302), so browsers don't remember it
+            # if the page is turned off.
+            target = page_proxy.PAGE_PATH
+            if "key" in request.query:
+                target += "?" + urlencode({"key": request.query["key"][:256]})
+            return web.Response(status=302, headers={"Location": target})
         return web.Response(text="Gaming Status Server\n")
 
     async def health(request: web.Request) -> web.Response:

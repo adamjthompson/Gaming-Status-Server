@@ -370,3 +370,22 @@ async def test_images_have_a_higher_limit(client, page):
     assert statuses == [200] * 5 + [429]
     # The page's own limit is separate.
     assert (await client.get("/gaming_status/public", headers=one)).status == 200
+
+
+async def test_bare_address_opens_the_page(client, ha):
+    resp = await client.get("/", allow_redirects=False)
+    assert resp.status == 302
+    assert resp.headers["Location"] == "/gaming_status/public"
+    resp = await client.get(f"/?key={KEY}&next=https://evil.example", allow_redirects=False)
+    assert resp.headers["Location"] == f"/gaming_status/public?key={KEY}"
+    # Followed, it reaches the page.
+    resp = await client.get("/")
+    assert resp.status == 200
+    assert "page 1" in await resp.text()
+
+
+async def test_bare_address_without_the_page(aiohttp_client, store, relay):
+    client = await aiohttp_client(create_public_app(store, relay, lambda: False))
+    resp = await client.get("/", allow_redirects=False)
+    assert resp.status == 200
+    assert await resp.text() == "Gaming Status Server\n"

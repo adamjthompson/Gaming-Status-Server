@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- **The Server's bare address opens the public page.** With **Public page** on, `https://gaming.example.com/` now takes visitors to `https://gaming.example.com/gaming_status/public`, so there's a shorter link to share. A private link's key is kept: `https://gaming.example.com/?key=…` works too. The full address keeps working. With **Public page** off, the bare address shows only the Server's name, as before.
+
 ## 0.4.0
 
 - **The Server can serve Gaming Status's public page.** Turn on the new **Public page** option, and the page opens at the Server's public URL, through the tunnel you already have, so Home Assistant itself no longer has to be reachable from the internet. Gaming Status still builds the page in Home Assistant, with the same players, filtering, layout, and private link; the Server passes on only the page's own addresses, its artwork, and gamerpics. It limits each visitor's requests and keeps short-lived copies, so Home Assistant sees only a few requests however many people are watching. A new **Home Assistant URL** option is for setups where Home Assistant uses HTTPS itself or a port other than 8123. Under Docker Compose, use `PUBLIC_PAGE` and `HOME_ASSISTANT_URL`. Set Gaming Status's **Public page URL** to the Server's public URL, so notification links and link previews point there.
