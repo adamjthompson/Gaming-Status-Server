@@ -76,7 +76,7 @@ The Server limits each visitor to 120 requests a minute for the page, its data, 
 
 Share your Gaming Status players with friends who also run Gaming Status Server, and add theirs to your Home Assistant. It works both ways over one connection, and only one of you needs a public URL: a friend behind CGNAT without a tunnel can still connect to you. Two friends who both have no public URL can't link.
 
-This needs Gaming Status 2026.12.12 or later on both sides, sharing the Server's MQTT broker.
+This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's MQTT broker.
 
 **Adding a friend**
 
