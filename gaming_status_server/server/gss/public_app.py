@@ -4,6 +4,9 @@
   POST /api/v1/pair       exchange an invite code for a device token
   GET  /api/v1/agent      the Agent WebSocket (relay.py)
   GET  /healthz           for tunnels and monitoring
+  GET  /gaming_status/public and its files
+                          Gaming Status's public page, from Home Assistant,
+                          when it's switched on (page_proxy.py)
 
 The admin UI is never served here.
 """
@@ -18,6 +21,7 @@ from typing import Callable
 from aiohttp import web
 
 from . import PROTOCOL_VERSION
+from . import page_proxy
 from .ratelimit import FailureLimiter, busy_response
 from .relay import Relay
 from .store import PairingError, Store, device_profile
@@ -83,7 +87,10 @@ def client_address(request: web.Request, proxy_header: str = "cloudflare") -> st
 async def _headers(request: web.Request, handler):
     response = await handler(request)
     if not response.prepared:
-        response.headers.update(_SECURITY_HEADERS)
+        # A response that sets its own (the public page's, from Home
+        # Assistant) keeps them.
+        for name, value in _SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
     return response
 
 
@@ -94,6 +101,7 @@ def create_public_app(
     limiter: FailureLimiter | None = None,
     clock: Callable[[], float] = time.time,
     proxy_header: str = "cloudflare",
+    page: page_proxy.PageProxy | None = None,
 ) -> web.Application:
     limiter = limiter or FailureLimiter()
     app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
@@ -170,4 +178,6 @@ def create_public_app(
         return await relay.handle(request, client_address(request, proxy_header))
 
     app.router.add_get("/api/v1/agent", agent)
+    if page is not None:
+        page_proxy.add_routes(app, page, lambda request: client_address(request, proxy_header))
     return app

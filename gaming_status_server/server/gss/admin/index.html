@@ -170,7 +170,8 @@ function button(text, onClick, cls) {
 function render() {
   const s = state.server;
   document.getElementById('sub').textContent =
-    `Version ${s.version} · Invites last ${s.invite_hours} h` + (s.approve_new_devices ? ' · New devices need approval' : '');
+    `Version ${s.version} · Invites last ${s.invite_hours} h` + (s.approve_new_devices ? ' · New devices need approval' : '') +
+    ((state.public_page || {}).enabled ? ' · Public page on' : '');
 
   const notices = document.getElementById('notices');
   notices.querySelectorAll('.config').forEach(n => n.remove());
@@ -178,6 +179,12 @@ function render() {
     notices.append(el('div',
       'Set the public URL (your tunnel address, such as https://gaming.example.com) in the Server\'s options. ' +
       'Until then, invites show only a code, and people must also enter the Server address.', 'notice config'));
+  }
+  const page = state.public_page || {};
+  if (page.enabled && page.error) {
+    notices.append(el('div',
+      `The public page isn't working: ${page.error} Visitors see "The page isn't available right now." ` +
+      `Check that Home Assistant is running and that the Home Assistant URL option is right.`, 'notice config'));
   }
 
   const devices = state.devices;

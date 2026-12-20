@@ -15,7 +15,7 @@ import ipaddress
 import socket
 import time
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import segno
 from aiohttp import web
@@ -25,6 +25,9 @@ from .codes import format_code
 from .config import Settings
 from .relay import Relay
 from .store import Device, Invite, Store
+
+if TYPE_CHECKING:
+    from .page_proxy import PageProxy
 
 _STATIC = Path(__file__).parent / "admin"
 
@@ -83,6 +86,7 @@ def create_admin_app(
     store: Store,
     relay: Relay,
     clock: Callable[[], float] = time.time,
+    page: "PageProxy | None" = None,
 ) -> web.Application:
     @web.middleware
     async def guard(request: web.Request, handler):
@@ -135,6 +139,7 @@ def create_admin_app(
                 "invite_hours": settings.invite_hours,
                 "approve_new_devices": settings.approve_new_devices,
             },
+            "public_page": page.status_json() if page else {"enabled": False},
             "devices": [device_json(d) for d in store.devices()],
             "invites": [invite_json(i) for i in store.active_invites(clock())],
         }

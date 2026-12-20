@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- **The Server can serve Gaming Status's public page.** Turn on the new **Public page** option, and the page opens at the Server's public URL, through the tunnel you already have, so Home Assistant itself no longer has to be reachable from the internet. Gaming Status still builds the page in Home Assistant, with the same players, filtering, layout, and private link; the Server passes on only the page's own addresses, its artwork, and gamerpics. It limits each visitor's requests and keeps short-lived copies, so Home Assistant sees only a few requests however many people are watching. A new **Home Assistant URL** option is for setups where Home Assistant uses HTTPS itself or a port other than 8123. Under Docker Compose, use `PUBLIC_PAGE` and `HOME_ASSISTANT_URL`. Set Gaming Status's **Public page URL** to the Server's public URL, so notification links and link previews point there.
+- The web UI shows **Public page on** next to the version, and a warning when the Server can't reach Home Assistant.
+- The documentation no longer says the Agent and Decky can't connect yet: they can, from Gaming Status Agent 2026.12.5 and Gaming Status for Decky 0.3.0.
+
 ## 0.3.0
 
 - **Pause and Resume a device.** **Pause** stops a device reporting right away, and its sensor shows Offline, but it keeps its pairing and its name. **Resume** lets it report again: it reconnects by itself within about a minute, without a new invite. One button switches between the two. Devices running Gaming Status Agent 2026.12.5 or later, or Gaming Status for Decky 0.3.0 or later, handle this without an update.

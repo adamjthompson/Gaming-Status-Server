@@ -19,6 +19,11 @@ Only the latest release gets fixes. Update before reporting, if you can.
 
 - The public port (8765): pairing, invite codes, the device WebSocket, and the
   rules on which topics and payloads a device may send.
+- The public page pass-through: which Home Assistant addresses and query
+  parameters it passes on, its copies of responses, and its request limits.
+  What the page itself shows is decided by the Gaming Status integration;
+  report that to [Gaming Status](https://github.com/adamjthompson/Gaming-Status/security),
+  or here if unsure.
 - The web UI (port 8097), including its login under Docker Compose.
 - How invite codes and device keys are made and stored.
 - The app image and the Docker Compose example.

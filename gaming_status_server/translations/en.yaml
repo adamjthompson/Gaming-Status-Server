@@ -22,6 +22,18 @@ configuration:
       for limiting wrong invite codes. cloudflare for a Cloudflare Tunnel,
       x_forwarded_for for Tailscale Funnel or a reverse proxy such as nginx,
       Caddy, or Traefik, or none if nothing is in front of the server.
+  public_page:
+    name: Public page
+    description: >-
+      Serve Gaming Status's public page at this server's public URL, so Home
+      Assistant itself doesn't have to be reachable from the internet. Turn
+      on the public page in Gaming Status first.
+  home_assistant_url:
+    name: Home Assistant URL
+    description: >-
+      Where the server fetches the public page from. Leave blank for Home
+      Assistant on this machine. Set it only if Home Assistant uses HTTPS
+      itself (https://homeassistant:8123) or a different port.
   log_level:
     name: Log level
     description: How much the app writes to its log.

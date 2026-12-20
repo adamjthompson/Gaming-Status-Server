@@ -14,6 +14,7 @@ from . import __version__
 from .admin_app import create_admin_app
 from .broker import MqttBroker
 from .config import ConfigError, load_settings
+from .page_proxy import PageProxy
 from .public_app import create_public_app
 from .relay import Relay
 from .store import Store
@@ -36,10 +37,12 @@ async def run() -> None:
     store = Store(settings.data_dir / "server.db")
     relay = Relay(store, MqttBroker(settings.mqtt))
 
+    page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
     public = web.AppRunner(create_public_app(
         store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
+        page=page,
     ))
-    admin = web.AppRunner(create_admin_app(settings, store, relay), access_log=None)
+    admin = web.AppRunner(create_admin_app(settings, store, relay, page=page), access_log=None)
     await public.setup()
     await admin.setup()
     await web.TCPSite(public, port=settings.public_port).start()
@@ -48,6 +51,8 @@ async def run() -> None:
         "Gaming Status Server %s: devices connect on port %s, admin UI on port %s",
         __version__, settings.public_port, settings.admin_port,
     )
+    if page:
+        _LOG.info("Public page: serving Gaming Status's public page from %s", page.base_url)
     if not settings.public_url:
         _LOG.warning("No public URL set: invites will show only a code. Set it to your tunnel's address.")
 
@@ -72,6 +77,8 @@ async def run() -> None:
     await relay.shutdown()
     await public.cleanup()
     await admin.cleanup()
+    if page:
+        await page.close()
     store.close()
 
 

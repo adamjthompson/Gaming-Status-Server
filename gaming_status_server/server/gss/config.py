@@ -56,6 +56,9 @@ class Settings:
     # Which header names a visitor's address behind the tunnel or proxy
     # (see public_app.client_address).
     proxy_header: str = "cloudflare"
+    # Serve Gaming Status's public page from Home Assistant at this address
+    # (page_proxy.py); None leaves the page off.
+    home_assistant_url: str | None = None
 
 
 def parse_public_url(value: object) -> str | None:
@@ -66,6 +69,26 @@ def parse_public_url(value: object) -> str | None:
     parts = urlsplit(text)
     if parts.scheme not in ("https", "http") or not parts.netloc or parts.query or parts.fragment:
         raise ConfigError(f"public_url must be an address like https://gaming.example.com, not {text!r}.")
+    return text.rstrip("/")
+
+
+APP_HOME_ASSISTANT_URL = "http://homeassistant:8123"
+
+
+def parse_home_assistant_url(value: object) -> str:
+    """Home Assistant's local address, without a trailing slash."""
+    text = str(value or "").strip()
+    parts = urlsplit(text)
+    if (
+        parts.scheme not in ("https", "http")
+        or not parts.netloc
+        or parts.path.strip("/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise ConfigError(
+            f"home_assistant_url must be an address like http://192.168.1.10:8123, not {text!r}."
+        )
     return text.rstrip("/")
 
 
@@ -128,6 +151,11 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
             approve_new_devices=bool(options.get("approve_new_devices", False)),
             log_level=str(options.get("log_level", "info")),
             proxy_header=_proxy_header(options.get("proxy_header")),
+            home_assistant_url=(
+                parse_home_assistant_url(options.get("home_assistant_url") or APP_HOME_ASSISTANT_URL)
+                if options.get("public_page")
+                else None
+            ),
             admin_allowed_clients=(INGRESS_PROXY,),
             admin_allowed_hosts=None,
         )
@@ -150,9 +178,18 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
         approve_new_devices=_truthy(env.get("APPROVE_NEW_DEVICES", "")),
         log_level=env.get("LOG_LEVEL", "info"),
         proxy_header=_proxy_header(env.get("PROXY_HEADER")),
+        home_assistant_url=_standalone_home_assistant_url(env),
         public_port=int(env.get("PUBLIC_PORT") or PUBLIC_PORT),
         admin_port=int(env.get("ADMIN_PORT") or ADMIN_PORT),
         admin_allowed_clients=_split(env.get("ADMIN_ALLOWED_CLIENTS")),
         admin_allowed_hosts=tuple(h.lower() for h in _split(env.get("ADMIN_ALLOWED_HOSTS"))),
         admin_password=env.get("ADMIN_PASSWORD") or None,
     )
+
+
+def _standalone_home_assistant_url(env: dict[str, str]) -> str | None:
+    if not _truthy(env.get("PUBLIC_PAGE", "")):
+        return None
+    if not env.get("HOME_ASSISTANT_URL"):
+        raise ConfigError("PUBLIC_PAGE is on: set HOME_ASSISTANT_URL to Home Assistant's local address.")
+    return parse_home_assistant_url(env["HOME_ASSISTANT_URL"])

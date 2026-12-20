@@ -1,8 +1,8 @@
 # Gaming Status Server
 
-Gaming Status Server lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent) and [Gaming Status for Decky](https://github.com/adamjthompson/Gaming-Status-Decky) report games from outside your home network: a laptop on the road, a Steam Deck at a friend's house, or a friend's PC in another city. It works even when your internet provider gives you no public address (CGNAT).
+Gaming Status Server lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent) and [Gaming Status for Decky](https://github.com/adamjthompson/Gaming-Status-Decky) report games from outside your home network: a laptop on the road, a Steam Deck at a friend's house, or a friend's PC in another city. It works even when your internet provider gives you no public address (CGNAT). It can also serve Gaming Status's [public page](#public-page), so Home Assistant itself never has to be reachable from the internet.
 
-> **Coming soon:** Gaming Status Agent and Gaming Status for Decky don't connect to the Server yet. That support is coming in their next releases. Until then, you can set up the Server and test it with `scripts/try_client.py` from the [repository](https://github.com/adamjthompson/Gaming-Status-Server).
+Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0) or Gaming Status for Decky 0.3.0 or later.
 
 ## How it works
 
@@ -10,6 +10,7 @@ Gaming Status Server lets [Gaming Status Agent](https://github.com/adamjthompson
 - A remote device connects to the Server over HTTPS instead, through a tunnel such as Cloudflare Tunnel. The Server passes its reports to your MQTT broker on the same topics the Agent uses, so the Gaming Status integration sees the same sensor either way.
 - You connect a device by sending it an **invite**: a link (or a short code) that works once. There's no broker address or password to share, and you can cut off any device on its own.
 - If a device loses its connection, the Server marks it Offline, as the broker does for a directly connected Agent.
+- If you turn on **Public page**, visitors open Gaming Status's public page at the Server's address. The page is still built by Gaming Status in Home Assistant; the Server passes each request to Home Assistant on your network.
 
 ## Requirements
 
@@ -34,6 +35,8 @@ Each invite works once and only for a limited time. An invite's code and link ar
 | **Invite lifetime** | Hours an invite works before it expires (1–168, default 24). |
 | **Approve new devices** | A newly paired device waits until you approve it in the web UI before it can report. |
 | **Visitor address header** | How the Server finds each visitor's real address behind your tunnel, for limiting wrong invite codes. `cloudflare` (the default) for a Cloudflare Tunnel; `x_forwarded_for` for Tailscale Funnel or a reverse proxy such as nginx, Caddy, or Traefik; `none` if nothing is in front of the Server. With the wrong setting, every visitor can look like the same address, or a visitor can pretend to be many. |
+| **Public page** | Serve Gaming Status's public page at the Server's public URL. Off by default. See [Public page](#public-page). |
+| **Home Assistant URL** | Where the Server fetches the public page from. Leave blank for Home Assistant on this machine (`http://homeassistant:8123`). Set it only if Home Assistant uses HTTPS itself (`https://homeassistant:8123`) or a different port. |
 | **Log level** | How much the app writes to its log. |
 
 ## Devices
@@ -50,10 +53,24 @@ The web UI lists every paired device with its status:
 
 **Device name** on an invite (optional) fixes the name the device must report as. Use it when you know the name, especially to move an existing device over: the device can then take over its sensor without waiting for approval, and the invite can't be used for any other sensor. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
 
+## Public page
+
+Gaming Status has an optional public page that anyone with the link can view without logging in. Normally, Home Assistant must be reachable from the internet for that. With **Public page** on, the Server serves the page at its own public URL instead, through the tunnel you already have.
+
+1. In Gaming Status, set up the page: turn on **Enable public page**, and **Show on public page** for each player you want to share.
+2. Here, turn on **Public page** and restart the app.
+3. In Gaming Status's public page settings, set **Public page URL** to this Server's public URL, such as `https://gaming.example.com`. Notification links and link previews then point here.
+4. Open `https://gaming.example.com/gaming_status/public`. If **Require private link** is on in Gaming Status, add the key: the link at the top of Gaming Status's public page settings has it.
+
+Gaming Status still decides everything about the page: which players appear, what's filtered out, the layout, the theme, and the private link key. The Server passes on only the page's own addresses: the page, its data and scripts, cached artwork in `/local/gaming_status_cache/`, image overrides in `/local/gaming_status/`, and gamerpics. The rest of Home Assistant, including the rest of `/local/`, isn't reachable through the Server. Artwork paths must be image files.
+
+The Server limits each visitor to 120 requests a minute for the page, its data, and its scripts, and 1,200 a minute for images, since a game library can show hundreds of covers. It keeps short-lived copies of the page (10 seconds), its data (30 seconds), scripts and versioned artwork (a day), other artwork (10 minutes), and avatars and gamerpics (30 seconds), so Home Assistant sees only a few requests, however many people are watching. The web UI shows **Public page on** next to the version, and a warning if the Server can't reach Home Assistant.
+
 ## Security
 
 - Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests and paired devices, nothing else. Don't forward it on your router.
 - The web UI is only reachable through Home Assistant, which handles login.
+- With **Public page** on, only the public page's own addresses are passed on to Home Assistant, and only for reading. Images opened directly can't run scripts.
 - Each device may only report its own sensor. It can't change other devices' sensors or any other part of Home Assistant.
 - Codes and device keys are stored only as hashes. Wrong codes are rate limited, so guessing one isn't practical.
 - **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, turn on **Approve new devices** or let it expire.
@@ -64,7 +81,7 @@ The web UI lists every paired device with its status:
 
 ## Without the Home Assistant app store (Container or Core)
 
-Run the Server with Docker Compose: copy [docker-compose.example.yml](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/docker-compose.example.yml) next to this repository's `gaming_status_server` folder, fill in your MQTT broker and public URL, and start it. The file includes an optional Cloudflare Tunnel service. Its version is pinned, so updating it is your choice: the file says how.
+Run the Server with Docker Compose: copy [docker-compose.example.yml](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/docker-compose.example.yml) next to this repository's `gaming_status_server` folder, fill in your MQTT broker and public URL, and start it. To serve the public page, set `PUBLIC_PAGE` to `true` and `HOME_ASSISTANT_URL` to Home Assistant's address on your network, such as `http://192.168.1.10:8123`. The file includes an optional Cloudflare Tunnel service. Its version is pinned, so updating it is your choice: the file says how.
 
 The web UI is at `http://localhost:8097` on the computer running it. It has no login of its own, so by default it only answers on that computer. To open it from another device, follow the comments in the file and set `ADMIN_PASSWORD`.
 
@@ -77,4 +94,6 @@ The web UI is at `http://localhost:8097` on the computer running it. It has no l
 | "…already reports as…" | Another device uses that name. Revoke it in the web UI, or give the new device a different name in the Agent. |
 | A device can't connect | Open `https://<your public URL>/healthz` from outside your network (on a phone with Wi-Fi off). It should show `{"ok": true}`. If it doesn't, check the tunnel. |
 | A device keeps disconnecting | The app's log says why. "Can't reach the MQTT broker" means the broker app isn't running. |
+| The public page says "The page isn't available right now." | The Server couldn't reach Home Assistant. The web UI's warning and the app's log say why. Check that Home Assistant is running, and the **Home Assistant URL** option if you set one. |
+| The public page says "Not found" | Gaming Status's page is off, no player has **Show on public page** on, or the private link key is missing or wrong. Copy the link from Gaming Status's public page settings and change only its address. |
 | No sensor in Home Assistant | The device must connect once after pairing. Check that it shows **Online** in the web UI. |

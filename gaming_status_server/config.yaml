@@ -1,5 +1,5 @@
 name: Gaming Status Server
-version: "0.3.0"
+version: "0.4.0"
 slug: gaming_status_server
 description: Remote game tracking for Gaming Status
 url: https://github.com/adamjthompson/Gaming-Status-Server
@@ -28,6 +28,7 @@ options:
   invite_hours: 24
   approve_new_devices: false
   proxy_header: cloudflare
+  public_page: false
   log_level: info
 schema:
   # The address remote devices use, such as https://gaming.example.com.
@@ -35,4 +36,7 @@ schema:
   invite_hours: int(1,168)
   approve_new_devices: bool
   proxy_header: list(cloudflare|x_forwarded_for|none)
+  public_page: bool
+  # Blank means Home Assistant on this machine (http://homeassistant:8123).
+  home_assistant_url: url?
   log_level: list(debug|info|warning|error)
