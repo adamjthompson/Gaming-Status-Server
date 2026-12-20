@@ -23,7 +23,7 @@ from . import PROTOCOL_VERSION, __version__
 from .broker import Broker, BrokerSession, Will
 from .store import Device, Store
 from .ratelimit import PendingLimiter, busy_response
-from .throttle import Throttle
+from .throttle import BYTE_BURST, BYTES_PER_SECOND, MESSAGE_BURST, MESSAGES_PER_SECOND, Throttle
 from .topics import check_publish, topic_allowed
 
 _LOG = logging.getLogger(__name__)
@@ -183,6 +183,14 @@ class Relay:
                 "device": {"id": device.id, "label": device.label, "profile": device.profile},
                 "heartbeat": HEARTBEAT,
                 "max_message": MAX_MESSAGE,
+                # The pace a device can send at without being slowed down, so
+                # it can keep a backlog from building up ahead of urgent messages.
+                "limits": {
+                    "messages_per_second": MESSAGES_PER_SECOND,
+                    "message_burst": MESSAGE_BURST,
+                    "bytes_per_second": BYTES_PER_SECOND,
+                    "byte_burst": BYTE_BURST,
+                },
             })
             reader = asyncio.create_task(self._forward_messages(broker, ws))
             subscriptions: set[str] = set()

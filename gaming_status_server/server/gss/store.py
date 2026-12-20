@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS invites (
     expires_at  REAL NOT NULL,
     used_at     REAL,
     device_id   TEXT,
-    profile     TEXT
+    profile     TEXT,
+    player      TEXT,
+    new_player  INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS devices (
     id          TEXT PRIMARY KEY,
@@ -34,7 +36,10 @@ CREATE TABLE IF NOT EXISTS devices (
     revoked_at  REAL,
     invite_id   TEXT,
     takes_over  INTEGER NOT NULL DEFAULT 0,
-    paused_at   REAL
+    paused_at   REAL,
+    player      TEXT,
+    new_player  INTEGER NOT NULL DEFAULT 0,
+    assign_pending INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS retained (
     device_id   TEXT NOT NULL,
@@ -49,6 +54,11 @@ _ADDED_COLUMNS = (
     ("invites", "profile", "TEXT"),
     ("devices", "takes_over", "INTEGER NOT NULL DEFAULT 0"),
     ("devices", "paused_at", "REAL"),
+    ("invites", "player", "TEXT"),
+    ("invites", "new_player", "INTEGER NOT NULL DEFAULT 0"),
+    ("devices", "player", "TEXT"),
+    ("devices", "new_player", "INTEGER NOT NULL DEFAULT 0"),
+    ("devices", "assign_pending", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Revoked devices stay listed this long, then are removed automatically.
@@ -81,6 +91,10 @@ class Invite:
     expires_at: float
     # The profile (device name) the invite is for, if its creator fixed one.
     profile: str | None = None
+    # The Gaming Status player the device's sensor goes to, if any, and
+    # whether Gaming Status should add that player.
+    player: str | None = None
+    new_player: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,6 +113,8 @@ class Device:
     # Paused by the owner: refused until resumed, but keeps its key and name.
     paused: bool = False
     revoked_at: float | None = None
+    # The Gaming Status player its invite named, if any.
+    player: str | None = None
 
 
 def _clip(value: object, limit: int) -> str:
@@ -131,22 +147,27 @@ class Store:
 
     # --- invites ---------------------------------------------------------
 
-    def create_invite(self, label: str, hours: int, now: float, profile: str = "") -> tuple[Invite, str]:
+    def create_invite(self, label: str, hours: int, now: float, profile: str = "",
+                      player: str = "", new_player: bool = False) -> tuple[Invite, str]:
         """A new single-use invite and its code (returned only this once).
 
         With a profile, only a device reporting as that profile can use it.
+        With a player, the device's sensor is offered to that Gaming Status
+        player once the device is approved (new_player: add the player).
         """
         label = _clip(label, MAX_LABEL) or "New device"
         fixed = sanitize_profile(profile) if _clip(profile, MAX_LABEL) else None
+        player_name = _clip(player, MAX_LABEL) or None
         while True:
             code = new_invite_code()
             try:
-                invite = Invite(uuid.uuid4().hex, label, now, now + hours * 3600, fixed)
+                invite = Invite(uuid.uuid4().hex, label, now, now + hours * 3600, fixed,
+                                player_name, bool(player_name and new_player))
                 self._db.execute(
-                    "INSERT INTO invites (id, code_hash, label, created_at, expires_at, profile) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO invites (id, code_hash, label, created_at, expires_at, profile, player, new_player) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at,
-                     invite.profile),
+                     invite.profile, invite.player, int(invite.new_player)),
                 )
                 return invite, code
             except sqlite3.IntegrityError:
@@ -154,11 +175,11 @@ class Store:
 
     def active_invites(self, now: float) -> list[Invite]:
         rows = self._db.execute(
-            "SELECT id, label, created_at, expires_at, profile FROM invites "
+            "SELECT id, label, created_at, expires_at, profile, player, new_player FROM invites "
             "WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC",
             (now,),
         )
-        return [Invite(**dict(r)) for r in rows]
+        return [Invite(**{**dict(r), "new_player": bool(r["new_player"])}) for r in rows]
 
     def delete_invite(self, invite_id: str) -> bool:
         return self._db.execute("DELETE FROM invites WHERE id = ? AND used_at IS NULL", (invite_id,)).rowcount > 0
@@ -216,7 +237,8 @@ class Store:
         try:
             self.check_invite(code_text, device_info, now)
             row = self._db.execute(
-                "SELECT id, label FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+                "SELECT id, label, player, new_player FROM invites "
+                "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
                 (hash_secret(code), now),
             ).fetchone()
             token = new_device_token()
@@ -231,12 +253,15 @@ class Store:
                 approved=not approve_required,
                 revoked=False,
                 takes_over=takes_over,
+                player=row["player"],
             )
             self._db.execute(
                 "INSERT INTO devices (id, label, profile, token_hash, agent, version, created_at, approved, "
-                "invite_id, takes_over) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "invite_id, takes_over, player, new_player, assign_pending) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (device.id, device.label, device.profile, hash_secret(token), device.agent, device.version,
-                 device.created_at, int(device.approved), row["id"], int(takes_over)),
+                 device.created_at, int(device.approved), row["id"], int(takes_over),
+                 row["player"], int(row["new_player"] or 0), int(bool(row["player"]))),
             )
             self._db.execute("UPDATE invites SET used_at = ?, device_id = ? WHERE id = ?", (now, device.id, row["id"]))
             self._db.execute("COMMIT")
@@ -282,6 +307,24 @@ class Store:
         return self._db.execute(
             "UPDATE devices SET approved = 1 WHERE id = ? AND revoked_at IS NULL", (device_id,)
         ).rowcount > 0
+
+    def waiting_for_approval(self) -> list[Device]:
+        rows = self._db.execute(
+            "SELECT * FROM devices WHERE approved = 0 AND revoked_at IS NULL ORDER BY created_at"
+        )
+        return [self._device(r) for r in rows]
+
+    def pending_assignments(self) -> list[tuple[str, str, str, bool]]:
+        """(device id, profile, player, new player) for approved devices whose
+        invite named a player that Gaming Status hasn't been told about yet."""
+        rows = self._db.execute(
+            "SELECT id, profile, player, new_player FROM devices WHERE assign_pending = 1 AND approved = 1 "
+            "AND revoked_at IS NULL AND player IS NOT NULL ORDER BY created_at"
+        )
+        return [(r["id"], r["profile"], r["player"], bool(r["new_player"])) for r in rows]
+
+    def assignment_sent(self, device_id: str) -> None:
+        self._db.execute("UPDATE devices SET assign_pending = 0 WHERE id = ?", (device_id,))
 
     def pause(self, device_id: str, now: float) -> bool:
         """Stop an approved device from reporting until it's resumed."""
@@ -378,4 +421,5 @@ class Store:
             takes_over=bool(row["takes_over"]),
             paused=row["paused_at"] is not None,
             revoked_at=row["revoked_at"],
+            player=row["player"],
         )

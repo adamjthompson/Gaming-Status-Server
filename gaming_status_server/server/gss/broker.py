@@ -111,13 +111,17 @@ class MqttBroker:
     def session(self, client_id: str, will: Will | None) -> MqttSession:
         return MqttSession(self._settings, client_id, will)
 
-    async def sensor_exists(self, profile: str, timeout: float = 2.0) -> bool:
+    async def sensor_exists(self, profile: str, timeout: float = 0.5) -> bool:
         """Whether Home Assistant already has this profile's sensor: its
         discovery config is stored on the broker, from an Agent connected
         directly or from an earlier pairing.
 
         If the broker can't be asked, the answer is yes, so a new device
         waits for approval rather than slipping through.
+
+        The broker sends a stored message right after confirming the
+        subscription, so on the local network half a second is plenty; the
+        wait only runs out when there's no sensor.
         """
         topic = f"homeassistant/sensor/gsa_{profile}/config"
         try:

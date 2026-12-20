@@ -53,6 +53,13 @@ async def test_pair_and_report(client, store, broker, clock):
     assert welcome["type"] == "welcome"
     assert welcome["device"]["profile"] == "bob"
     assert welcome["server"]["version"]
+    # The Agent paces its Ubisoft icons a little under these.
+    assert welcome["limits"] == {
+        "messages_per_second": 20,
+        "message_burst": 500,
+        "bytes_per_second": 512 * 1024,
+        "byte_burst": 16 * 1024 * 1024,
+    }
 
     await ws.send_json({"type": "publish", "id": 1, "topic": STATE_TOPIC, "payload": '{"Game Title": "Hades"}', "retain": True})
     assert await ws.receive_json() == {"type": "ack", "id": 1}

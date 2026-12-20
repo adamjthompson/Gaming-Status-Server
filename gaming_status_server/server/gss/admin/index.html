@@ -28,7 +28,8 @@
   .notice { border-left: 4px solid var(--warn); padding: 10px 14px; background: var(--card); border-radius: 6px; margin-bottom: 16px; }
   .error { border-left-color: var(--bad); }
   form { display: flex; gap: 8px; flex-wrap: wrap; }
-  input[type=text] { flex: 1 1 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  input[type=text], select { flex: 1 1 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  select { flex: 0 1 200px; }
   button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
   button.danger { color: var(--bad); }
@@ -74,10 +75,14 @@
     <form id="invite-form">
       <input type="text" id="invite-label" maxlength="60" placeholder="Who it's for, for example Sam's laptop" aria-label="Who the invite is for">
       <input type="text" id="invite-device-name" maxlength="60" placeholder="Its device name in the Agent (optional)" aria-label="Device name it must use (optional)">
+      <select id="invite-player" aria-label="Gaming Status player (optional)" hidden></select>
+      <input type="text" id="invite-new-player" maxlength="60" placeholder="New player's name" aria-label="New player's name" hidden>
       <button class="primary" type="submit">Create invite</button>
     </form>
     <p class="muted hint">Set the device name to let only that device use the invite. Use it for one of your own
-      computers switching from MQTT: it then takes over its existing sensor without needing your approval.</p>
+      computers switching from MQTT: it then takes over its existing sensor without needing your approval.
+      <span id="player-hint" hidden>Choose a player, and once the device is approved, Gaming Status adds its sensor to
+      that player, or adds the new player with it.</span></p>
     <div id="invite-result" hidden>
       <div class="invite">
         <div>
@@ -135,6 +140,28 @@ async function api(path, body) {
 const REVOKED_KEEP_DAYS = 30;
 // Devices whose ⓘ note is open; kept across the 10-second refresh.
 const openNotes = new Set();
+const NEW_PLAYER = '\u0000new';
+let shownPlayers = null;
+
+function renderPlayers(players) {
+  const select = document.getElementById('invite-player');
+  const newName = document.getElementById('invite-new-player');
+  const known = Array.isArray(players);
+  select.hidden = !known;
+  document.getElementById('player-hint').hidden = !known;
+  if (!known) { newName.hidden = true; return; }
+  const key = JSON.stringify(players);
+  if (key === shownPlayers) return;
+  shownPlayers = key;
+  const chosen = select.value;
+  select.replaceChildren();
+  const option = (value, text) => { const o = el('option', text); o.value = value; select.append(o); };
+  option('', 'No player');
+  for (const name of players) option(name, name);
+  option(NEW_PLAYER, 'New player…');
+  select.value = [...select.options].some(o => o.value === chosen) ? chosen : '';
+  newName.hidden = select.value !== NEW_PLAYER;
+}
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -193,6 +220,7 @@ function render() {
       'Set the public URL (your tunnel address, such as https://gaming.example.com) in the Server\'s options. ' +
       'Until then, invites show only a code, and people must also enter the Server address.', 'notice config'));
   }
+  renderPlayers(state.players);
   const page = state.public_page || {};
   const pageLink = document.getElementById('page-link');
   pageLink.replaceChildren();
@@ -293,7 +321,9 @@ function render() {
   document.getElementById('invites-empty').hidden = invites.length !== 0;
   for (const i of invites) {
     const tr = el('tr');
-    tr.append(el('td', i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label));
+    let invited = i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label;
+    if (i.player) invited += i.new_player ? ` · new player ${i.player}` : ` · for ${i.player}`;
+    tr.append(el('td', invited));
     tr.append(el('td', when(i.expires_at), 'muted'));
     const actions = el('td', null, 'actions');
     actions.append(button('Cancel', async () => { state = await api(`api/invites/${i.id}/delete`, {}); render(); }, 'danger'));
@@ -307,14 +337,26 @@ async function refresh() {
   catch (err) { document.getElementById('sub').textContent = `Can't reach the Server: ${err.message}`; }
 }
 
+document.getElementById('invite-player').addEventListener('change', (event) => {
+  const newName = document.getElementById('invite-new-player');
+  newName.hidden = event.target.value !== NEW_PLAYER;
+  if (!newName.hidden) newName.focus();
+});
+
 document.getElementById('invite-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = document.getElementById('invite-label');
   const deviceName = document.getElementById('invite-device-name');
+  const playerSelect = document.getElementById('invite-player');
+  const newPlayer = document.getElementById('invite-new-player');
+  const isNew = !playerSelect.hidden && playerSelect.value === NEW_PLAYER;
+  const player = playerSelect.hidden ? '' : isNew ? newPlayer.value.trim() : playerSelect.value;
+  if (isNew && !player) { showError('Enter the new player\'s name.'); newPlayer.focus(); return; }
   const submit = event.target.querySelector('button');
   submit.disabled = true;
   try {
-    const result = await api('api/invites', {label: input.value, device_name: deviceName.value});
+    const result = await api('api/invites', {label: input.value, device_name: deviceName.value,
+                                             player, new_player: isNew});
     document.getElementById('invite-code').textContent = result.code;
     document.getElementById('invite-link-row').hidden = !result.link;
     document.getElementById('invite-link').textContent = result.link || '';
@@ -323,11 +365,15 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
     document.getElementById('invite-expiry').textContent =
       `For ${result.invite.label}` +
       (result.invite.profile ? `, only for the device that reports as sensor.gsa_${result.invite.profile}` : '') +
+      (result.invite.player ? (result.invite.new_player ? `, as new player ${result.invite.player}` : `, for player ${result.invite.player}`) : '') +
       `. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
       'Anyone with the link can use it until then, so send it only to that person.';
     document.getElementById('invite-result').hidden = false;
     input.value = '';
     deviceName.value = '';
+    playerSelect.value = '';
+    newPlayer.value = '';
+    newPlayer.hidden = true;
     await refresh();
   } catch (err) {
     showError(err.message);

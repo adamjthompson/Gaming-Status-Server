@@ -105,6 +105,7 @@ def create_public_app(
     clock: Callable[[], float] = time.time,
     proxy_header: str = "cloudflare",
     page: page_proxy.PageProxy | None = None,
+    on_paired: Callable[[], None] | None = None,
 ) -> web.Application:
     limiter = limiter or FailureLimiter()
     app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
@@ -169,6 +170,8 @@ def create_public_app(
             if err.code == "invalid_code":
                 limiter.record_failure(address, now)
             return web.json_response({"error": err.code, "message": str(err)}, status=err.status)
+        if on_paired:
+            on_paired()
         return web.json_response({
             "protocol": PROTOCOL_VERSION,
             "token": token,

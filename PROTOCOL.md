@@ -83,9 +83,12 @@ The token can be sent as `Authorization: Bearer gss_…` on the upgrade request 
 The Server answers:
 
 ```json
-{"type": "welcome", "protocol": 1, "server": {"version": "0.1.2"},
- "device": {"id": "…", "label": "Bob's laptop", "profile": "bob"}, "heartbeat": 30, "max_message": 1048576}
+{"type": "welcome", "protocol": 1, "server": {"version": "0.5.0"},
+ "device": {"id": "…", "label": "Bob's laptop", "profile": "bob"}, "heartbeat": 30, "max_message": 1048576,
+ "limits": {"messages_per_second": 20, "message_burst": 500, "bytes_per_second": 524288, "byte_burst": 16777216}}
 ```
+
+`limits` (from 0.5.0) are the sending limits under [Sending speed](#sending-speed). Ignore fields you don't know.
 
 If the Server refuses the hello, it sends `{"type": "error", "code": "…", "message": "…"}` instead, then closes with one of the codes below. Show the message to the user. The codes are `unauthorized`, `pending_approval`, `paused`, `unsupported_protocol`, `bad_request`, and `broker_unavailable`.
 
@@ -111,6 +114,8 @@ If the Server refuses the hello, it sends `{"type": "error", "code": "…", "mes
 ### Sending speed
 
 The Server relays at most about 20 messages and 512 KiB a second from each device, after an allowance of 500 messages and 16 MiB. A device that sends faster isn't disconnected: the Server waits before reading its next message, so sends and `ack`s slow down. The allowances cover the Agent's bursts, such as a full set of Ubisoft icons after connecting.
+
+Messages from one device are relayed in order, so a status change sent during a burst waits behind everything sent before it. To keep status changes prompt, send bulk messages such as Ubisoft icons only while nothing else is waiting to go, and pace them a little under `limits` from the welcome (the Agent uses 90% of the rates and 80% of the allowances), so the Server never has to slow the device down. Servers before 0.5.0 have the same limits but don't send them.
 
 ### Messages from the Server
 
@@ -209,3 +214,16 @@ Size limits per payload: 16 KiB for discovery configs, 64 KiB for other `homeass
 Retained messages stay on the broker, so each device may keep at most 20,000 retained topics and 256 MiB in all. A retained empty payload removes a topic and frees its space.
 
 An empty payload (removing an entity) is always allowed.
+
+## The Server and Gaming Status
+
+These topics are between the Server and the Gaming Status integration, through the broker they share. Devices can't use them. All are retained.
+
+| Topic | From | Payload |
+|---|---|---|
+| `gaming_status/players` | Gaming Status | `{"players": ["Sam", …]}`: the player names, for the invite form. Published whenever Gaming Status starts or reloads. |
+| `gaming_status_server/availability` | Server | `online`, or `offline` (also its MQTT will). |
+| `gaming_status_server/state` | Server | `{"version": "…", "waiting": [{"id", "label", "profile", "takes_over"}]}`: devices waiting for approval. Published when it changes. |
+| `gaming_status_server/assign/<profile>` | Server | `{"sensor_unique_id": "gsa_<profile>", "sensor": "sensor.gsa_<profile>", "player": "Sam", "new_player": false}`: an approved device whose invite named a player. Gaming Status adds the sensor to the player once the sensor exists, then clears the topic with an empty retained message. It ignores a message whose `sensor_unique_id` doesn't match the topic's profile. |
+
+The Server also publishes a discovery config, `homeassistant/sensor/gaming_status_server/waiting_for_approval/config`, for its **Devices waiting for approval** sensor.

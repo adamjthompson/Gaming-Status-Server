@@ -27,6 +27,7 @@ from .relay import Relay
 from .store import Device, Invite, Store
 
 if TYPE_CHECKING:
+    from .ha_link import HomeAssistantLink
     from .page_proxy import PageProxy
 
 _STATIC = Path(__file__).parent / "admin"
@@ -87,6 +88,7 @@ def create_admin_app(
     relay: Relay,
     clock: Callable[[], float] = time.time,
     page: "PageProxy | None" = None,
+    link: "HomeAssistantLink | None" = None,
 ) -> web.Application:
     @web.middleware
     async def guard(request: web.Request, handler):
@@ -123,12 +125,14 @@ def create_admin_app(
             "takes_over": device.takes_over,
             "paused": device.paused,
             "revoked_at": device.revoked_at,
+            "player": device.player,
             "online": relay.online(device.id),
         }
 
     def invite_json(invite: Invite) -> dict:
         return {"id": invite.id, "label": invite.label, "created_at": invite.created_at,
-                "expires_at": invite.expires_at, "profile": invite.profile}
+                "expires_at": invite.expires_at, "profile": invite.profile,
+                "player": invite.player, "new_player": invite.new_player}
 
     def status() -> dict:
         return {
@@ -140,6 +144,9 @@ def create_admin_app(
                 "approve_new_devices": settings.approve_new_devices,
             },
             "public_page": page.status_json() if page else {"enabled": False},
+            # Gaming Status's players for the invite form; None until Gaming
+            # Status has reported them (older versions don't).
+            "players": link.players if link else None,
             "devices": [device_json(d) for d in store.devices()],
             "invites": [invite_json(i) for i in store.active_invites(clock())],
         }
@@ -167,7 +174,8 @@ def create_admin_app(
     async def create_invite(request: web.Request) -> web.Response:
         body = await read_json(request)
         invite, code = store.create_invite(str(body.get("label") or ""), settings.invite_hours, clock(),
-                                           str(body.get("device_name") or ""))
+                                           str(body.get("device_name") or ""),
+                                           str(body.get("player") or ""), body.get("new_player") is True)
         shown = format_code(code)
         link = f"{settings.public_url}/pair/{shown}" if settings.public_url else None
         qr_svg = segno.make(link, error="m").svg_inline(scale=5, dark="#111", light="#fff") if link else None
@@ -207,6 +215,8 @@ def create_admin_app(
                 return web.json_response({"error": "Revoke the device before removing it."}, status=400)
         else:
             raise web.HTTPNotFound()
+        if link:
+            link.changed()
         return web.json_response(status())
 
     app.router.add_get("/", index)
