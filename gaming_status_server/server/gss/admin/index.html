@@ -20,6 +20,10 @@
   h1 { font-size: 22px; margin: 0 0 4px; }
   h2 { font-size: 17px; margin: 0 0 12px; }
   .sub { color: var(--muted); margin: 0 0 20px; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  #page-link { margin-top: 2px; max-width: 22em; text-align: right; }
+  a.button { display: inline-block; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); text-decoration: none; }
+  a.button:hover { border-color: var(--accent); }
   section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
   .notice { border-left: 4px solid var(--warn); padding: 10px 14px; background: var(--card); border-radius: 6px; margin-bottom: 16px; }
   .error { border-left-color: var(--bad); }
@@ -54,8 +58,13 @@
 </head>
 <body>
 <main>
-  <h1>Gaming Status Server</h1>
-  <p class="sub" id="sub">Loading…</p>
+  <div class="top">
+    <div>
+      <h1>Gaming Status Server</h1>
+      <p class="sub" id="sub">Loading…</p>
+    </div>
+    <div id="page-link"></div>
+  </div>
   <div id="notices"></div>
 
   <section>
@@ -181,6 +190,21 @@ function render() {
       'Until then, invites show only a code, and people must also enter the Server address.', 'notice config'));
   }
   const page = state.public_page || {};
+  const pageLink = document.getElementById('page-link');
+  pageLink.replaceChildren();
+  if (page.enabled && s.public_url) {
+    if (page.open_without_key === false) {
+      pageLink.append(el('span',
+        'To open the public page, use the link in Gaming Status\'s public page settings. ' +
+        'The page is off there, nobody is shown on it, or it needs its private link.', 'hint muted'));
+    } else {
+      const a = el('a', 'Open public page', 'button');
+      a.href = `${s.public_url}/gaming_status/public`;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      pageLink.append(a);
+    }
+  }
   if (page.enabled && page.error) {
     notices.append(el('div',
       `The public page isn't working: ${page.error} Visitors see "The page isn't available right now." ` +
@@ -198,12 +222,17 @@ function render() {
     const status = d.revoked ? ['Revoked', 'revoked'] : !d.approved ? ['Waiting for approval', 'waiting']
       : d.paused ? ['Paused', 'paused'] : d.online ? ['Online', 'online'] : ['Offline', 'offline'];
     const statusCell = el('td');
-    statusCell.append(el('span', status[0], `pill ${status[1]}`));
+    const pill = el('span', status[0], `pill ${status[1]}`);
+    statusCell.append(pill);
     if (d.takes_over && !d.revoked) {
-      statusCell.append(el('div', d.approved
-        ? 'Took over an existing sensor'
-        : `Uses the name of an existing sensor (sensor.gsa_${d.profile}). Approve only if it's that computer.`,
-        'warning'));
+      if (d.approved) {
+        // Done with: kept out of the way, in the status's tooltip.
+        pill.title = `Took over an existing sensor (sensor.gsa_${d.profile})`;
+      } else {
+        statusCell.append(el('div',
+          `Uses the name of an existing sensor (sensor.gsa_${d.profile}). Approve only if it's that computer.`,
+          'warning'));
+      }
     }
     if (d.revoked && d.revoked_at) {
       statusCell.append(el('div', `Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`, 'hint muted'));

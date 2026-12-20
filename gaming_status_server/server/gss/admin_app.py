@@ -160,6 +160,8 @@ def create_admin_app(
         )
 
     async def get_status(request: web.Request) -> web.Response:
+        if page is not None:
+            await page.probe()
         return web.json_response(status())
 
     async def create_invite(request: web.Request) -> web.Response:

@@ -87,6 +87,8 @@ LONG_CACHE = 24 * 60 * 60
 VISITOR_WINDOW = 60
 VISITOR_MAX_REQUESTS = 120
 VISITOR_MAX_IMAGES = 1200
+# How often the web UI may check whether the page opens without a key.
+PROBE_INTERVAL = 60
 _NONCE_RE = re.compile(r"'nonce-([A-Za-z0-9_-]{16,})'")
 
 
@@ -198,6 +200,10 @@ class PageProxy:
         self._cache_bytes = 0
         self._inflight: dict[str, asyncio.Future] = {}
         self._session: aiohttp.ClientSession | None = None
+        # Whether Gaming Status's page opens without a private-link key, for
+        # the web UI's link to it. None until checked, or if the check failed.
+        self.open_without_key: bool | None = None
+        self._probed = float("-inf")
 
     async def close(self) -> None:
         if self._session is not None:
@@ -304,6 +310,21 @@ class PageProxy:
         self.status.last_ok = self.wall_clock()
         return _Entry(status, headers, body, self.clock() + keep)
 
+    async def probe(self) -> None:
+        """Checks, at most once a minute, whether the page's data opens
+        without a key. Home Assistant answers "Not found" alike when the page
+        is off, nobody is shown on it, or it needs its key."""
+        now = self.clock()
+        if now - self._probed < PROBE_INTERVAL:
+            return
+        self._probed = now
+        try:
+            entry = await self.get(JSON_PATH, {})
+        except (_Unreachable, _TooLarge):
+            return
+        if entry.status in (200, 404):
+            self.open_without_key = entry.status == 200
+
     def _failed(self, message: str) -> None:
         self.status.errors += 1
         self.status.last_error = message
@@ -320,6 +341,7 @@ class PageProxy:
             "last_ok": s.last_ok,
             "error": s.last_error if failing else None,
             "error_at": s.last_error_at if failing else None,
+            "open_without_key": self.open_without_key,
         }
 
 

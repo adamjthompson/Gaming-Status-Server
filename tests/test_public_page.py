@@ -28,6 +28,7 @@ class FakeHomeAssistant:
         self.requests: list[web.Request] = []
         self.delay = 0.0
         self.nonce = 0
+        self.require_key = True
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -53,7 +54,7 @@ class FakeHomeAssistant:
 
         async def data(request):
             await record(request)
-            if request.query.get("key") != KEY:
+            if self.require_key and request.query.get("key") != KEY:
                 return web.json_response({"error": "not_enabled"}, status=404)
             return web.json_response(
                 {"title": "Gaming Status", "states": {}},
@@ -389,3 +390,27 @@ async def test_bare_address_without_the_page(aiohttp_client, store, relay):
     resp = await client.get("/", allow_redirects=False)
     assert resp.status == 200
     assert await resp.text() == "Gaming Status Server\n"
+
+
+async def test_web_ui_learns_whether_the_page_needs_a_key(aiohttp_client, tmp_path, store, relay, page, ha, page_clock):
+    admin = await aiohttp_client(create_admin_app(make_settings(tmp_path), store, relay, page=page))
+    assert page.status_json()["open_without_key"] is None
+    body = await (await admin.get("/api/status")).json()
+    assert body["public_page"]["open_without_key"] is False
+    # Checked at most once a minute.
+    await admin.get("/api/status")
+    assert len(ha.hits) == 1
+    ha.require_key = False
+    page_clock.now += 61
+    body = await (await admin.get("/api/status")).json()
+    assert body["public_page"]["open_without_key"] is True
+    assert ha.requests[-1].query.get("key") is None
+
+
+async def test_check_survives_home_assistant_being_down(aiohttp_client, tmp_path, store, relay, unused_tcp_port):
+    proxy = PageProxy(f"http://127.0.0.1:{unused_tcp_port}")
+    admin = await aiohttp_client(create_admin_app(make_settings(tmp_path), store, relay, page=proxy))
+    body = await (await admin.get("/api/status")).json()
+    assert body["public_page"]["open_without_key"] is None
+    assert body["public_page"]["error"].startswith("Couldn't reach Home Assistant")
+    await proxy.close()

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- **Open public page button.** With **Public page** on and a public URL set, the web UI has a button that opens the page in a new tab. If the page needs its private link, which the Server doesn't have, the web UI says to use the link in Gaming Status's public page settings instead.
+- **"Took over an existing sensor" no longer stays under the device's status.** Once you approve the device, the note moves into the status's tooltip, so the device list keeps its layout. While a device waits for approval, the warning still shows in full.
+
 ## 0.4.1
 
 - **The Server's bare address opens the public page.** With **Public page** on, `https://gaming.example.com/` now takes visitors to `https://gaming.example.com/gaming_status/public`, so there's a shorter link to share. A private link's key is kept: `https://gaming.example.com/?key=…` works too. The full address keeps working. With **Public page** off, the bare address shows only the Server's name, as before.
