@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import secrets
 import sqlite3
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .codes import hash_secret, new_device_token, new_invite_code, normalize_code
+from .codes import hash_secret, new_device_token, new_friend_key, new_invite_code, normalize_code
 from .topics import sanitize_profile
 
 _SCHEMA = """
@@ -47,6 +49,44 @@ CREATE TABLE IF NOT EXISTS retained (
     size        INTEGER NOT NULL,
     PRIMARY KEY (device_id, topic)
 );
+CREATE TABLE IF NOT EXISTS friend_invites (
+    id          TEXT PRIMARY KEY,
+    code_hash   TEXT NOT NULL UNIQUE,
+    label       TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    expires_at  REAL NOT NULL,
+    used_at     REAL,
+    friend_id   TEXT
+);
+CREATE TABLE IF NOT EXISTS friends (
+    id              TEXT PRIMARY KEY,
+    ref             TEXT NOT NULL UNIQUE,
+    label           TEXT NOT NULL,
+    role            TEXT NOT NULL,
+    remote_url      TEXT,
+    key_hash        TEXT UNIQUE,
+    key             TEXT,
+    created_at      REAL NOT NULL,
+    last_seen       REAL,
+    their_version   TEXT NOT NULL DEFAULT '',
+    shared          TEXT NOT NULL DEFAULT '[]',
+    share_gamertags INTEGER NOT NULL DEFAULT 0,
+    accepted        TEXT NOT NULL DEFAULT '[]',
+    libraries       INTEGER NOT NULL DEFAULT 1,
+    offered         TEXT NOT NULL DEFAULT '[]',
+    known           TEXT NOT NULL DEFAULT '[]',
+    their_accepted  TEXT NOT NULL DEFAULT '[]',
+    their_libraries INTEGER NOT NULL DEFAULT 1,
+    paused_at       REAL,
+    ended           TEXT
+);
+CREATE TABLE IF NOT EXISTS friend_topics (
+    friend_id   TEXT NOT NULL,
+    topic       TEXT NOT NULL,
+    digest      TEXT,
+    size        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (friend_id, topic)
+);
 """
 
 # Columns added after 0.1: (table, column, definition).
@@ -60,6 +100,8 @@ _ADDED_COLUMNS = (
     ("devices", "new_player", "INTEGER NOT NULL DEFAULT 0"),
     ("devices", "assign_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("devices", "clear_pending", "INTEGER NOT NULL DEFAULT 0"),
+    ("friend_topics", "digest", "TEXT"),
+    ("friend_topics", "size", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Revoked devices stay listed this long, then are removed automatically.
@@ -116,6 +158,70 @@ class Device:
     revoked_at: float | None = None
     # The Gaming Status player its invite named, if any.
     player: str | None = None
+
+
+@dataclass(frozen=True)
+class FriendInvite:
+    id: str
+    label: str
+    created_at: float
+    expires_at: float
+
+
+@dataclass(frozen=True)
+class Friend:
+    """Another Gaming Status Server this one shares players with.
+
+    role "host": they connect to this Server (this side sent the invite).
+    role "guest": this Server connects to theirs, at remote_url.
+    """
+
+    id: str
+    # Short and stable: names this friend in MQTT topics and entity IDs.
+    ref: str
+    label: str
+    role: str
+    remote_url: str | None
+    created_at: float
+    last_seen: float | None
+    their_version: str
+    # This side's players shared with them.
+    shared: tuple[str, ...]
+    share_gamertags: bool
+    # Their players this side adds to Home Assistant, and whether with
+    # their game libraries.
+    accepted: tuple[str, ...]
+    libraries: bool
+    # The players they last said they share, and the ones this side has
+    # already seen (any others are shown as new).
+    offered: tuple[str, ...]
+    known: tuple[str, ...]
+    # Which of this side's players they've added, and whether with libraries.
+    their_accepted: tuple[str, ...]
+    their_libraries: bool
+    paused: bool
+    # Why the link ended from their side ("removed"), if it did.
+    ended: str | None = None
+
+
+MAX_FRIEND_PLAYERS = 50
+
+
+def _names(value: object) -> tuple[str, ...]:
+    """A clean, de-duplicated list of player names."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return ()
+    if not isinstance(value, (list, tuple)):
+        return ()
+    names: list[str] = []
+    for item in value[:MAX_FRIEND_PLAYERS]:
+        name = _clip(item, MAX_LABEL)
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
 
 
 def _clip(value: object, limit: int) -> str:
@@ -412,6 +518,232 @@ class Store:
         if deleted:
             self._db.execute("DELETE FROM retained WHERE device_id = ?", (device_id,))
         return deleted
+
+    # --- friends ---------------------------------------------------------
+
+    def create_friend_invite(self, label: str, hours: int, now: float) -> tuple[FriendInvite, str]:
+        """A new single-use friend invite and its code (returned only this once)."""
+        label = _clip(label, MAX_LABEL) or "New friend"
+        while True:
+            code = new_invite_code()
+            invite = FriendInvite(uuid.uuid4().hex, label, now, now + hours * 3600)
+            try:
+                self._db.execute(
+                    "INSERT INTO friend_invites (id, code_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+                    (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at),
+                )
+                return invite, code
+            except sqlite3.IntegrityError:
+                continue
+
+    def active_friend_invites(self, now: float) -> list[FriendInvite]:
+        rows = self._db.execute(
+            "SELECT id, label, created_at, expires_at FROM friend_invites "
+            "WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC",
+            (now,),
+        )
+        return [FriendInvite(**dict(r)) for r in rows]
+
+    def delete_friend_invite(self, invite_id: str) -> bool:
+        return self._db.execute(
+            "DELETE FROM friend_invites WHERE id = ? AND used_at IS NULL", (invite_id,)
+        ).rowcount > 0
+
+    def redeem_friend_invite(self, code_text: object, now: float) -> tuple[Friend, str]:
+        """Exchange a friend invite code for a new friend (who connects to
+        this Server) and the key they connect with."""
+        code = normalize_code(code_text)
+        if code is None:
+            raise _invalid()
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._db.execute(
+                "SELECT id, label FROM friend_invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+                (hash_secret(code), now),
+            ).fetchone()
+            if row is None:
+                raise _invalid()
+            key = new_friend_key()
+            friend_id = self._insert_friend(row["label"], "host", None, key, now)
+            self._db.execute(
+                "UPDATE friend_invites SET used_at = ?, friend_id = ? WHERE id = ?", (now, friend_id, row["id"])
+            )
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        friend = self.get_friend(friend_id)
+        assert friend is not None
+        return friend, key
+
+    def add_guest_friend(self, label: str, remote_url: str, key: str, now: float) -> Friend:
+        """A friend whose Server this one connects to, with the key it got."""
+        friend_id = self._insert_friend(_clip(label, MAX_LABEL) or "Friend", "guest", remote_url, key, now)
+        friend = self.get_friend(friend_id)
+        assert friend is not None
+        return friend
+
+    def _insert_friend(self, label: str, role: str, remote_url: str | None, key: str, now: float) -> str:
+        friend_id = uuid.uuid4().hex
+        while True:
+            ref = secrets.token_hex(4)
+            if self._db.execute("SELECT 1 FROM friends WHERE ref = ?", (ref,)).fetchone() is None:
+                break
+        self._db.execute(
+            "INSERT INTO friends (id, ref, label, role, remote_url, key_hash, key, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            # The host keeps only the key's hash, to check it; the guest keeps
+            # the key itself, to present it. (Storing both on one Server is
+            # what lets a Server link to itself, for testing.)
+            (friend_id, ref, label, role, remote_url,
+             hash_secret(key) if role == "host" else None, key if role == "guest" else None, now),
+        )
+        return friend_id
+
+    def authenticate_friend(self, key: object) -> Friend | None:
+        """The friend that connects with this key (one this Server invited)."""
+        if not isinstance(key, str) or not key:
+            return None
+        row = self._db.execute(
+            "SELECT * FROM friends WHERE key_hash = ? AND role = 'host'", (hash_secret(key),)
+        ).fetchone()
+        return self._friend(row) if row else None
+
+    def friend_key(self, friend_id: str) -> str | None:
+        row = self._db.execute("SELECT key FROM friends WHERE id = ? AND role = 'guest'", (friend_id,)).fetchone()
+        return row["key"] if row else None
+
+    def get_friend(self, friend_id: str) -> Friend | None:
+        row = self._db.execute("SELECT * FROM friends WHERE id = ?", (friend_id,)).fetchone()
+        return self._friend(row) if row else None
+
+    def friends(self) -> list[Friend]:
+        rows = self._db.execute("SELECT * FROM friends ORDER BY label COLLATE NOCASE, created_at")
+        return [self._friend(r) for r in rows]
+
+    def update_friend(self, friend_id: str, **changes: object) -> bool:
+        """Change this side's settings for a friend: label, shared,
+        share_gamertags, accepted, libraries, or known."""
+        columns: dict[str, object] = {}
+        for name, value in changes.items():
+            if name == "label":
+                label = _clip(value, MAX_LABEL)
+                if not label:
+                    return False
+                columns["label"] = label
+            elif name in ("shared", "accepted", "known"):
+                columns[name] = json.dumps(list(_names(value)))
+            elif name in ("share_gamertags", "libraries"):
+                columns[name] = int(bool(value))
+            else:
+                raise ValueError(name)
+        if not columns:
+            return self.get_friend(friend_id) is not None
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        return self._db.execute(
+            f"UPDATE friends SET {assignments} WHERE id = ?", (*columns.values(), friend_id)
+        ).rowcount > 0
+
+    def friend_reported(self, friend_id: str, **changes: object) -> None:
+        """Record what the friend's Server said: offered, their_accepted,
+        their_libraries, their_version, or ended."""
+        for name, value in changes.items():
+            if name in ("offered", "their_accepted"):
+                value = json.dumps(list(_names(value)))
+            elif name == "their_libraries":
+                value = int(bool(value))
+            elif name == "their_version":
+                value = _clip(value, MAX_FIELD)
+            elif name != "ended":
+                raise ValueError(name)
+            self._db.execute(f"UPDATE friends SET {name} = ? WHERE id = ?", (value, friend_id))
+
+    def friend_seen(self, friend_id: str, now: float) -> None:
+        self._db.execute("UPDATE friends SET last_seen = ? WHERE id = ?", (now, friend_id))
+
+    def pause_friend(self, friend_id: str, now: float) -> bool:
+        return self._db.execute(
+            "UPDATE friends SET paused_at = ? WHERE id = ? AND paused_at IS NULL", (now, friend_id)
+        ).rowcount > 0
+
+    def resume_friend(self, friend_id: str) -> bool:
+        return self._db.execute(
+            "UPDATE friends SET paused_at = NULL WHERE id = ? AND paused_at IS NOT NULL", (friend_id,)
+        ).rowcount > 0
+
+    def delete_friend(self, friend_id: str) -> bool:
+        """Forget a friend. Their topics are cleared first (friend_topics)."""
+        self._db.execute("DELETE FROM friend_topics WHERE friend_id = ?", (friend_id,))
+        return self._db.execute("DELETE FROM friends WHERE id = ?", (friend_id,)).rowcount > 0
+
+    def record_friend_topic(self, friend_id: str, topic: str, present: bool,
+                            digest: str | None = None, size: int = 0) -> None:
+        """Note a topic published (or cleared) for a friend's player, so
+        removing the friend can clear everything that's left. digest names
+        what a sensor holds, so a reconnect doesn't send it again; size
+        counts toward the friend's storage limit."""
+        if present:
+            self._db.execute(
+                "INSERT OR REPLACE INTO friend_topics (friend_id, topic, digest, size) VALUES (?, ?, ?, ?)",
+                (friend_id, topic, digest, size),
+            )
+        else:
+            self._db.execute("DELETE FROM friend_topics WHERE friend_id = ? AND topic = ?", (friend_id, topic))
+
+    def friend_topics(self, friend_id: str) -> list[str]:
+        return [
+            r["topic"]
+            for r in self._db.execute("SELECT topic FROM friend_topics WHERE friend_id = ? ORDER BY topic", (friend_id,))
+        ]
+
+    def friend_digests(self, friend_id: str) -> dict[str, str]:
+        """The digest of each sensor held for a friend, by topic."""
+        return {
+            r["topic"]: r["digest"]
+            for r in self._db.execute(
+                "SELECT topic, digest FROM friend_topics WHERE friend_id = ? AND digest IS NOT NULL", (friend_id,)
+            )
+        }
+
+    def friend_bytes(self, friend_id: str, excluding: str | None = None) -> int:
+        """How much is stored on the broker for a friend, leaving out one topic."""
+        row = self._db.execute(
+            "SELECT COALESCE(SUM(size), 0) AS total FROM friend_topics WHERE friend_id = ? AND topic != ?",
+            (friend_id, excluding or ""),
+        ).fetchone()
+        return int(row["total"])
+
+    def orphan_friend_topics(self) -> list[tuple[str, str]]:
+        """(friend id, topic) left over from friends that no longer exist."""
+        return [
+            (r["friend_id"], r["topic"])
+            for r in self._db.execute(
+                "SELECT friend_id, topic FROM friend_topics WHERE friend_id NOT IN (SELECT id FROM friends)"
+            )
+        ]
+
+    @staticmethod
+    def _friend(row: sqlite3.Row) -> Friend:
+        return Friend(
+            id=row["id"],
+            ref=row["ref"],
+            label=row["label"],
+            role=row["role"],
+            remote_url=row["remote_url"],
+            created_at=row["created_at"],
+            last_seen=row["last_seen"],
+            their_version=row["their_version"],
+            shared=_names(row["shared"]),
+            share_gamertags=bool(row["share_gamertags"]),
+            accepted=_names(row["accepted"]),
+            libraries=bool(row["libraries"]),
+            offered=_names(row["offered"]),
+            known=_names(row["known"]),
+            their_accepted=_names(row["their_accepted"]),
+            their_libraries=bool(row["their_libraries"]),
+            paused=row["paused_at"] is not None,
+            ended=row["ended"],
+        )
 
     # --- stored (retained) messages --------------------------------------
 

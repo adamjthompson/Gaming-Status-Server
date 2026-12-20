@@ -10,6 +10,9 @@
                                         Status applies it, then clears it
   gaming_status/players                 (read) the players Gaming Status
                                         has, for the invite form
+  gaming_status/share/#, gaming_status_server/sharing,
+  gaming_status_server/friends...       sharing players with friends
+                                        (friends.py)
 
 All retained, so a Home Assistant that starts later still gets them.
 Devices can't publish on any of these: they're outside every device's
@@ -22,11 +25,14 @@ import asyncio
 import json
 import logging
 import secrets
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from . import __version__
 from .broker import Broker, BrokerSession, Will
 from .store import Store
+
+if TYPE_CHECKING:
+    from .friends import Friends
 
 _LOG = logging.getLogger(__name__)
 
@@ -88,8 +94,14 @@ def parse_players(payload: bytes) -> list[str] | None:
 
 
 class HomeAssistantLink:
-    def __init__(self, broker: Broker, store: Store, sleep: Callable = asyncio.sleep, app_slug: str = ""):
+    def __init__(self, broker: Broker, store: Store, sleep: Callable = asyncio.sleep, app_slug: str = "",
+                 friends: "Friends | None" = None):
         self._broker = broker
+        self._friends = friends
+        if friends is not None:
+            friends.on_change = self.changed
+        self._last_sharing: bytes | None = None
+        self._last_index: bytes | None = None
         self._store = store
         self._app_slug = app_slug
         self._sleep = sleep
@@ -167,10 +179,17 @@ class HomeAssistantLink:
                 self.connected = True
                 attempt = 0
                 self._last_state = None
+                self._last_sharing = None
+                self._last_index = None
                 await session.publish(DISCOVERY_TOPIC, json.dumps(discovery_config()).encode(), 1, True)
                 await session.publish(AVAILABILITY_TOPIC, b"online", 1, True)
                 await session.subscribe(PLAYERS_TOPIC)
                 await session.subscribe(APPROVE_TOPIC)
+                if self._friends is not None:
+                    from .friends import ART_PREFIX, SHARE_PREFIX
+
+                    await session.subscribe(SHARE_PREFIX + "#")
+                    await session.subscribe(ART_PREFIX + "+")
                 reader = asyncio.create_task(self._read(session))
                 try:
                     while True:
@@ -206,6 +225,10 @@ class HomeAssistantLink:
                 players = parse_players(payload)
                 if players is not None:
                     self.players = players
+            elif self._friends is not None and topic.startswith("gaming_status/share/"):
+                self._friends.local_message(topic, payload)
+            elif self._friends is not None and topic.startswith("gaming_status/share_art/"):
+                self._friends.local_art(topic, payload)
             elif topic == APPROVE_TOPIC and payload:
                 self.approve(payload)
                 # Handled: remove the request, so it isn't applied again.
@@ -217,6 +240,8 @@ class HomeAssistantLink:
         if state != self._last_state:
             await session.publish(STATE_TOPIC, state, 1, True)
             self._last_state = state
+        if self._friends is not None:
+            await self._publish_friends(session, self._friends)
         for device_id, profile, player, new_player in self._store.pending_assignments():
             message = {
                 "sensor_unique_id": f"gsa_{profile}",
@@ -235,3 +260,24 @@ class HomeAssistantLink:
                 await session.publish(topic, b"", 1, True)
             self._store.clear_done(device_id)
             _LOG.info("Removed sensor.gsa_%s and %d stored message(s) of a revoked device", profile, len(topics))
+
+    async def _publish_friends(self, session: BrokerSession, friends: "Friends") -> None:
+        from .friends import FRIENDS_TOPIC, SHARING_TOPIC
+
+        sharing = friends.sharing_payload()
+        if sharing != self._last_sharing:
+            await session.publish(SHARING_TOPIC, sharing, 1, True)
+            self._last_sharing = sharing
+        # The index first: Gaming Status adds a friend's player from it, then
+        # fills in its sensors as they arrive.
+        index = friends.index_payload()
+        if index != self._last_index:
+            await session.publish(FRIENDS_TOPIC, index, 1, True)
+            self._last_index = index
+        items = friends.take_outbox()
+        for i, (topic, payload) in enumerate(items):
+            try:
+                await session.publish(topic, payload, 1, True)
+            except BaseException:
+                friends.requeue(items[i:])
+                raise

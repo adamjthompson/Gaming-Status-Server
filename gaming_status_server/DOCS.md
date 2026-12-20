@@ -72,9 +72,36 @@ Gaming Status still decides everything about the page: which players appear, wha
 
 The Server limits each visitor to 120 requests a minute for the page, its data, and its scripts, and 1,200 a minute for images, since a game library can show hundreds of covers. It keeps short-lived copies of the page (10 seconds), its data (30 seconds), scripts and versioned artwork (a day), other artwork (10 minutes), and avatars and gamerpics (30 seconds), so Home Assistant sees only a few requests, however many people are watching. The web UI shows **Public page on** next to the version, an **Open public page** button, and a warning if the Server can't reach Home Assistant. If Gaming Status's page needs its private link, the Server doesn't have the key, so the web UI asks you to use the link in Gaming Status's settings instead of showing the button.
 
+## Friends
+
+Share your Gaming Status players with friends who also run Gaming Status Server, and add theirs to your Home Assistant. It works both ways over one connection, and only one of you needs a public URL: a friend behind CGNAT without a tunnel can still connect to you. Two friends who both have no public URL can't link.
+
+This needs Gaming Status 2026.12.12 or later on both sides, sharing the Server's MQTT broker.
+
+**Adding a friend**
+
+1. Under **Friends**, enter your friend's name and select **Invite a friend**. Send them the link. It works once, and only until it expires.
+2. Your friend pastes it into **Connect to a friend** in their Server's web UI, with your name, and selects **Connect to a friend**.
+
+**Choosing what's shared.** Select the gear button on a friend's row:
+- **Your players they get:** different friends can get different players. Nothing is shared until you select a player.
+- **Share gamertags:** off by default. When it's off, account names on each platform and Discord pictures are removed.
+- **Their players to add to your Home Assistant:** a player they've just started sharing is marked **New**, and isn't added until you select it.
+- **Include their game libraries:** libraries are the largest part. Leave this off to add their players without their libraries. Libraries are sent again only when they change, and a library's artwork is shown from its public address, not downloaded.
+
+What's shared for each player is what Gaming Status shows for them: their current game, each platform's sensor, play history, achievements, and artwork, with the same filtering as the public page. Your friend's Gaming Status downloads game artwork from where yours got it, or uses its own copy; custom artwork and avatars are sent through the Servers. Credentials, account IDs, and parental controls are never shared. Your friends' players are never passed on to your other friends, and never appear on your public page.
+
+**Only what changed is sent.** A sensor is sent again only when it changes. After either Server restarts or the connection drops, only what changed meanwhile is sent. Each friend can store at most 128 MiB on your broker; past that, nothing new from them is stored, and the Server's log says so.
+
+**Online or Offline.** Each friend's row shows whether their Server is connected to yours right now. In Home Assistant, Gaming Status adds a connectivity sensor for each friend, such as `binary_sensor.gaming_status_friend_alex`, for dashboards and automations. While a friend is offline, their players' sensors are unavailable.
+
+**Pause and Remove.** **Pause** stops sharing both ways for now and keeps your choices. If your friend connects to you, their Server reconnects within about a minute after you resume. **Remove** ends it on both sides: each of you stops receiving the other's players, and sharing again needs a new invite.
+
+**Testing on your own.** You can link your Server to itself: create a friend invite, then paste it into **Connect to a friend** on the same Server. You get two rows, one for each side, and can share a test player with yourself.
+
 ## Security
 
-- Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests and paired devices, nothing else. Don't forward it on your router.
+- Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests, paired devices, and friends' Servers, nothing else. Don't forward it on your router.
 - The web UI is only reachable through Home Assistant, which handles login.
 - With **Public page** on, only the public page's own addresses are passed on to Home Assistant, and only for reading. Images opened directly can't run scripts.
 - Each device may only report its own sensor. It can't change other devices' sensors or any other part of Home Assistant.
@@ -82,6 +109,7 @@ The Server limits each visitor to 120 requests a minute for the page, its data, 
 - **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, turn on **Approve new devices** or let it expire.
 - A device can't take over a sensor Home Assistant already has unless the invite named it, or you approve it.
 - Devices can't add links or pictures to what Home Assistant shows, and each device has limits on message size, sending speed, and how much it stores on your broker.
+- Friends' Servers can only send the players you've added from them, within size and speed limits. Links in what they send are kept only for known game image services and Gaming Status's own artwork; anything else is removed. Images they send are accepted only if one of those players uses them, and only as PNG, JPEG, GIF, or WebP files of at most 2 MiB that match what the player's sensor says. A child's gaming activity you share is visible to that friend's household.
 - Connections that haven't identified themselves yet are limited, per address and overall, and dropped after 10 seconds, so idle connections can't tie the Server up.
 - To report a security problem, see [SECURITY.md](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/SECURITY.md). Please don't open a public issue for it.
 

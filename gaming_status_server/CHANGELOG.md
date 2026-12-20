@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- **Share players with friends.** A new **Friends** section links your Server with a friend's, so each of you can add the other's Gaming Status players to your own Home Assistant. It works both ways over one connection, and only one of you needs a public URL. You choose which players each friend gets, and whether to include gamertags. Your friend chooses which of yours to add, and whether to include game libraries. A player they've just started sharing is marked **New** and isn't added until you select it. **Pause** stops sharing both ways for now, and **Remove** ends it on both sides. Credentials, account IDs, and parental controls are never shared, and links in what a friend sends are kept only for known game image services. This needs Gaming Status 2026.12.12 or later on both sides. See **Friends** in the documentation.
+- **Shared players keep their artwork.** Your friend's Gaming Status uses its own copy of a game's artwork if it has one, and downloads it from where yours got it otherwise. Custom artwork and avatars, which have no public source, are sent through the Servers, checked to be images that one of the shared players uses.
+- **Friends' players count like your own.** With Gaming Status 2026.12.12 or later, they count in Players Online and Anyone Gaming, can send notifications with their own settings, and each friend gets a connectivity sensor in Home Assistant. Each friend's row shows **Online** or **Offline**.
+- **Only what changed is sent.** A sensor, game libraries included, is sent to a friend again only when it changes, including after a restart or a dropped connection. Each friend can store at most 128 MiB on your broker.
+- You can link a Server to itself, to try sharing without a second Server.
+
 ## 0.5.1
 
 - **Revoke can remove the device's sensor.** When you revoke a device, you can choose to also remove its sensor, its update entity, and its Ubisoft data from Home Assistant. With Gaming Status 2026.12.11 or later, the sensor is also taken off the player it belonged to; the player's play history is kept. The option is selected by default, except for a device that replaced an existing sensor, since that computer may have gone back to MQTT.

@@ -24,9 +24,10 @@ from . import __version__
 from .codes import format_code
 from .config import Settings
 from .relay import Relay
-from .store import Device, Invite, Store
+from .store import Device, Friend, FriendInvite, Invite, Store
 
 if TYPE_CHECKING:
+    from .friends import Friends
     from .ha_link import HomeAssistantLink
     from .page_proxy import PageProxy
 
@@ -89,6 +90,7 @@ def create_admin_app(
     clock: Callable[[], float] = time.time,
     page: "PageProxy | None" = None,
     link: "HomeAssistantLink | None" = None,
+    friends: "Friends | None" = None,
 ) -> web.Application:
     @web.middleware
     async def guard(request: web.Request, handler):
@@ -134,6 +136,31 @@ def create_admin_app(
                 "expires_at": invite.expires_at, "profile": invite.profile,
                 "player": invite.player, "new_player": invite.new_player}
 
+    def friend_json(f: Friend) -> dict:
+        return {
+            "id": f.id,
+            "label": f.label,
+            "role": f.role,
+            "remote_url": f.remote_url,
+            "connected": friends.connected(f.id) if friends else False,
+            "last_seen": f.last_seen,
+            "their_version": f.their_version,
+            "shared": list(f.shared),
+            "share_gamertags": f.share_gamertags,
+            "accepted": list(f.accepted),
+            "libraries": f.libraries,
+            "offered": list(f.offered),
+            # Offered players the owner hasn't seen yet.
+            "new": [p for p in f.offered if p not in f.known and p not in f.accepted],
+            "their_accepted": list(f.their_accepted),
+            "their_libraries": f.their_libraries,
+            "paused": f.paused,
+            "ended": f.ended,
+        }
+
+    def friend_invite_json(i: FriendInvite) -> dict:
+        return {"id": i.id, "label": i.label, "created_at": i.created_at, "expires_at": i.expires_at}
+
     def status() -> dict:
         return {
             "server": {
@@ -149,6 +176,8 @@ def create_admin_app(
             "players": link.players if link else None,
             "devices": [device_json(d) for d in store.devices()],
             "invites": [invite_json(i) for i in store.active_invites(clock())],
+            "friends": [friend_json(f) for f in store.friends()] if friends else None,
+            "friend_invites": [friend_invite_json(i) for i in store.active_friend_invites(clock())] if friends else [],
         }
 
     async def read_json(request: web.Request) -> dict:
@@ -221,8 +250,69 @@ def create_admin_app(
             link.changed()
         return web.json_response(status())
 
+    async def create_friend_invite(request: web.Request) -> web.Response:
+        body = await read_json(request)
+        if not settings.public_url:
+            return web.json_response(
+                {"error": "Set the Server's public URL first: your friend's Server connects to it."}, status=400)
+        invite, code = store.create_friend_invite(str(body.get("label") or ""), settings.invite_hours, clock())
+        return web.json_response({
+            "invite": friend_invite_json(invite),
+            "code": format_code(code),
+            "link": f"{settings.public_url}/friend/{format_code(code)}",
+        })
+
+    async def delete_friend_invite(request: web.Request) -> web.Response:
+        store.delete_friend_invite(request.match_info["id"])
+        return web.json_response(status())
+
+    async def connect_friend(request: web.Request) -> web.Response:
+        from .friends import FriendError
+
+        body = await read_json(request)
+        try:
+            await friends.connect(body.get("link"), body.get("label"))
+        except FriendError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response(status())
+
+    async def friend_action(request: web.Request) -> web.Response:
+        friend_id = request.match_info["id"]
+        action = request.match_info["action"]
+        before = store.get_friend(friend_id)
+        if before is None:
+            raise web.HTTPNotFound()
+        if action == "update":
+            body = await read_json(request)
+            changes = {k: body[k] for k in ("label", "shared", "share_gamertags", "accepted", "libraries") if k in body}
+            if "accepted" in changes:
+                # Saving the list means the owner has seen everything offered.
+                changes["known"] = list(before.offered)
+            try:
+                if not store.update_friend(friend_id, **changes):
+                    return web.json_response({"error": "Enter a name."}, status=400)
+            except ValueError:
+                return web.json_response({"error": "Unknown setting."}, status=400)
+            friends.settings_changed(before)
+        elif action == "pause":
+            store.pause_friend(friend_id, clock())
+            await friends.pause(friend_id)
+        elif action == "resume":
+            store.resume_friend(friend_id)
+            friends.resume(friend_id)
+        elif action == "remove":
+            await friends.remove(friend_id)
+        else:
+            raise web.HTTPNotFound()
+        return web.json_response(status())
+
     app.router.add_get("/", index)
     app.router.add_get("/api/status", get_status)
+    if friends is not None:
+        app.router.add_post("/api/friends/invites", create_friend_invite)
+        app.router.add_post("/api/friends/invites/{id}/delete", delete_friend_invite)
+        app.router.add_post("/api/friends/connect", connect_friend)
+        app.router.add_post("/api/friends/{id}/{action}", friend_action)
     app.router.add_post("/api/invites", create_invite)
     app.router.add_post("/api/invites/{id}/delete", delete_invite)
     app.router.add_post("/api/devices/{id}/{action}", device_action)

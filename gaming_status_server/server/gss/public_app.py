@@ -5,6 +5,11 @@
   GET  /pair/<code>       what an invite link opens in a browser
   POST /api/v1/pair       exchange an invite code for a device token
   GET  /api/v1/agent      the Agent WebSocket (relay.py)
+  GET  /friend/<code>     what a friend invite link opens in a browser
+  POST /api/v1/friend/pair
+  POST /api/v1/friend/leave
+                          exchange a friend invite code for a friend key
+  GET  /api/v1/friend     a friend's Server's WebSocket (friends.py)
   GET  /healthz           for tunnels and monitoring
   GET  /gaming_status/public and its files
                           Gaming Status's public page, from Home Assistant,
@@ -19,7 +24,7 @@ import html
 import ipaddress
 import time
 from urllib.parse import urlencode
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from aiohttp import web
 
@@ -28,6 +33,9 @@ from . import page_proxy
 from .ratelimit import FailureLimiter, busy_response
 from .relay import Relay
 from .store import PairingError, Store, device_profile
+
+if TYPE_CHECKING:
+    from .friends import Friends
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -47,6 +55,21 @@ code{{font-size:1.4rem;letter-spacing:.1em}}</style></head>
 <ol><li>Open Gaming Status Agent and choose <b>Connect to Gaming Status Server</b>.</li>
 <li>Paste this page's address, or enter the server address and the code <code>{code}</code>.</li></ol>
 <p>Invite codes work once and expire. If this one doesn't work, ask for a new one.</p>
+</body></html>
+"""
+
+
+_FRIEND_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaming Status Server friend invite</title>
+<style>body{{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.5}}
+code{{font-size:1.4rem;letter-spacing:.1em}}</style></head>
+<body><h1>Gaming Status Server friend invite</h1>
+<p>This link lets your Gaming Status Server share players with a friend's.</p>
+<ol><li>Open Gaming Status Server's web UI in Home Assistant.</li>
+<li>Under <b>Friends</b>, choose <b>Connect to a friend</b> and paste this page's address.</li></ol>
+<p>Invite links work once and expire. If this one doesn't work, ask for a new one.</p>
 </body></html>
 """
 
@@ -106,6 +129,7 @@ def create_public_app(
     proxy_header: str = "cloudflare",
     page: page_proxy.PageProxy | None = None,
     on_paired: Callable[[], None] | None = None,
+    friends: "Friends | None" = None,
 ) -> web.Application:
     limiter = limiter or FailureLimiter()
     app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
@@ -192,6 +216,72 @@ def create_public_app(
         return await relay.handle(request, client_address(request, proxy_header))
 
     app.router.add_get("/api/v1/agent", agent)
+
+    if friends is not None:
+        async def friend_page(request: web.Request) -> web.Response:
+            # The same for any code, like the device invite page.
+            return web.Response(text=_FRIEND_PAGE.format(), content_type="text/html")
+
+        async def friend_pair(request: web.Request) -> web.Response:
+            address = client_address(request, proxy_header)
+            if not friends.pending.acquire(address):
+                return busy_response()
+            try:
+                now = clock()
+                wait = limiter.retry_after(address, now)
+                if wait:
+                    return web.json_response(
+                        {"error": "too_many_attempts", "message": "Too many wrong codes. Try again later."},
+                        status=429, headers={"Retry-After": str(wait)},
+                    )
+                if request.content_type != "application/json":
+                    return web.json_response({"error": "bad_request", "message": "Send JSON."}, status=415)
+                try:
+                    body = await request.json()
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict):
+                    return web.json_response({"error": "bad_request", "message": "Send a JSON object."}, status=400)
+                try:
+                    friend, key = store.redeem_friend_invite(body.get("code"), now)
+                except PairingError as err:
+                    limiter.record_failure(address, now)
+                    return web.json_response(
+                        {"error": err.code, "message": "That friend invite isn't valid. Invites work once and "
+                         "expire; ask your friend for a new one."}, status=err.status)
+                friends.on_change()
+                return web.json_response({"protocol": 1, "key": key, "websocket": "/api/v1/friend"})
+            finally:
+                friends.pending.release(address)
+
+        async def friend_ws(request: web.Request) -> web.StreamResponse:
+            return await friends.handle(request, client_address(request, proxy_header))
+
+        app.router.add_get("/friend/{code}", friend_page)
+        app.router.add_post("/api/v1/friend/pair", friend_pair)
+        app.router.add_get("/api/v1/friend", friend_ws)
+
+        async def friend_leave(request: web.Request) -> web.Response:
+            # A friend's Server (the one that used this Server's invite)
+            # removed this Server while their link was down.
+            address = client_address(request, proxy_header)
+            now = clock()
+            wait = limiter.retry_after(address, now)
+            if wait:
+                return web.json_response({"error": "too_many_attempts"}, status=429, headers={"Retry-After": str(wait)})
+            try:
+                body = await request.json()
+            except ValueError:
+                body = None
+            friend = store.authenticate_friend(body.get("key") if isinstance(body, dict) else None)
+            if friend is None:
+                limiter.record_failure(address, now)
+                return web.json_response({"error": "unknown_friend"}, status=404)
+            if not friend.ended:
+                await friends.left(friend.id)
+            return web.json_response({"ok": True})
+
+        app.router.add_post("/api/v1/friend/leave", friend_leave)
     if page is not None:
         page_proxy.add_routes(app, page, lambda request: client_address(request, proxy_header))
     return app

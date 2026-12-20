@@ -16,6 +16,7 @@ import secrets
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 CODE_LENGTH = 8
 TOKEN_PREFIX = "gss_"
+FRIEND_KEY_PREFIX = "gssf_"
 
 _LOOKALIKES = str.maketrans({"O": "0", "I": "1", "L": "1"})
 
@@ -35,8 +36,9 @@ def normalize_code(text: object) -> str | None:
     if not isinstance(text, str):
         return None
     text = text.strip()
-    if "/pair/" in text:
-        text = text.rsplit("/pair/", 1)[1]
+    for marker in ("/pair/", "/friend/"):
+        if marker in text:
+            text = text.rsplit(marker, 1)[1]
     text = text.split("?", 1)[0].split("#", 1)[0]
     cleaned = "".join(ch for ch in text.upper() if ch not in " -_/").translate(_LOOKALIKES)
     if len(cleaned) != CODE_LENGTH or any(ch not in ALPHABET for ch in cleaned):
@@ -46,6 +48,11 @@ def normalize_code(text: object) -> str | None:
 
 def new_device_token() -> str:
     return TOKEN_PREFIX + secrets.token_urlsafe(32)
+
+
+def new_friend_key() -> str:
+    """The key one friend's Server uses to connect to the other's."""
+    return FRIEND_KEY_PREFIX + secrets.token_urlsafe(32)
 
 
 def hash_secret(value: str) -> str:

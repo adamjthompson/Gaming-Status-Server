@@ -14,6 +14,7 @@ from . import __version__
 from .admin_app import create_admin_app
 from .broker import MqttBroker
 from .config import ConfigError, load_settings
+from .friends import Friends
 from .ha_link import HomeAssistantLink
 from .page_proxy import PageProxy
 from .public_app import create_public_app
@@ -40,12 +41,14 @@ async def run() -> None:
     relay = Relay(store, relay_broker)
 
     page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
-    link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug)
+    friends = Friends(store, pending=relay.pending)
+    link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends)
     public = web.AppRunner(create_public_app(
         store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
-        page=page, on_paired=link.changed,
+        page=page, on_paired=link.changed, friends=friends,
     ))
-    admin = web.AppRunner(create_admin_app(settings, store, relay, page=page, link=link), access_log=None)
+    admin = web.AppRunner(create_admin_app(settings, store, relay, page=page, link=link, friends=friends),
+                          access_log=None)
     await public.setup()
     await admin.setup()
     await web.TCPSite(public, port=settings.public_port).start()
@@ -68,6 +71,7 @@ async def run() -> None:
 
     cleanup = asyncio.create_task(clean_up())
     link.start()
+    friends.start()
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -77,6 +81,7 @@ async def run() -> None:
 
     _LOG.info("Stopping")
     cleanup.cancel()
+    await friends.close()
     await link.close()
     # Devices are shown Offline until they reconnect and report again.
     await relay.shutdown()

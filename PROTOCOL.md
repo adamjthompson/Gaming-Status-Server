@@ -229,3 +229,59 @@ These topics are between the Server and the Gaming Status integration, through t
 | `gaming_status_server/assign/<profile>` | Server | `{"sensor_unique_id": "gsa_<profile>", "sensor": "sensor.gsa_<profile>", "player": "Sam", "new_player": false}`: an approved device whose invite named a player. Gaming Status adds the sensor to the player once the sensor exists, then clears the topic with an empty retained message. It ignores a message whose `sensor_unique_id` doesn't match the topic's profile. |
 
 The Server also publishes a discovery config, `homeassistant/sensor/gaming_status_server/waiting_for_approval/config`, for its **Devices waiting for approval** sensor.
+
+Sharing players with friends (0.6.0) adds these, also retained:
+
+| Topic | From | Payload |
+|---|---|---|
+| `gaming_status_server/sharing` | Server | `{"players": ["Sam", …]}`: the players shared with at least one friend. Gaming Status publishes the sensors of these players only. |
+| `gaming_status/share/<slug>/<object_id>` | Gaming Status | One sensor of a shared player: `{"player": "Sam", "object_id": "sensor.master", "state": "…", "attributes": {…}, "last_changed": "…", "last_updated": "…"}`. `<slug>` is the player's name in lower case with other characters replaced by `_`. `object_id` is the entity ID with the player's `gaming_status_<slug>_` prefix removed, such as `sensor.master` or `sensor.library_steam`. Attributes are filtered the way Gaming Status filters its public page: no credentials, account IDs, or parental controls. An empty payload means the sensor is gone. |
+| `gaming_status_server/friends` | Server | `{"friends": [{"ref": "1a2b3c4d", "label": "Alex", "connected": true, "players": ["Sam"], "libraries": false}]}`: each friend, and the players of theirs being added to this Home Assistant. `ref` is a short ID that stays the same for as long as the two are friends. |
+| `gaming_status_server/friends/<ref>/<slug>/<object_id>` | Server | One sensor of a friend's player, in the same form as `gaming_status/share/…`. An empty payload means it's gone. |
+| `gaming_status/share_art/<sha256>` | Gaming Status | An image a shared sensor uses that has no public source, such as custom artwork or an avatar: the image file itself, at most 2 MiB, PNG, JPEG, GIF, or WebP. An empty payload means no shared sensor uses it anymore. |
+| `gaming_status_server/friend_art/<ref>/<sha256>` | Server | Such an image from a friend's player, checked to match its hash. |
+
+A shared sensor's message can include `art`: for each of its own artwork paths (`/local/gaming_status_cache/…` or `/local/gaming_status/…`, without `?v=`), either `{"source": "https://…"}`, the public address the image was downloaded from, or `{"hash": "<sha256>", "ext": "png"}`, for an image published at `gaming_status/share_art/<sha256>`. The receiving Gaming Status uses its own cached copy of the same game's artwork if it has one, downloads the source otherwise, and uses an image sent over the link last.
+
+## Friends (0.6.0)
+
+Two Servers can share their owners' Gaming Status players with each other. Only one of them needs a public address.
+
+### Linking
+
+1. The host's web UI creates a friend invite: a code like device invites, as a link `https://<host>/friend/XXXX-XXXX`. It works once and expires after the **Invite lifetime**.
+2. The guest's Server sends `POST /api/v1/friend/pair` to the host with `{"code": "XXXX-XXXX", "version": "0.6.0"}`. The host answers `{"protocol": 1, "key": "gssf_…", "websocket": "/api/v1/friend"}`. Wrong codes are rate limited the same way as device pairing. The host stores only the key's hash, and the guest stores the key.
+3. The guest opens the WebSocket at `/api/v1/friend` and sends `{"type": "hello", "protocol": 1, "key": "gssf_…", "version": "…"}`. The host answers `{"type": "welcome", "protocol": 1, "version": "…"}`. The guest reconnects by itself, with backoff, whenever the link drops.
+4. If the guest removes the host while their link is down, it sends `POST /api/v1/friend/leave` with `{"key": "gssf_…"}`, so the host finds out.
+
+### Messages, both ways
+
+| Type | Fields | Meaning |
+|---|---|---|
+| `offer` | `players` | The players I share with you. |
+| `accept` | `players`, `libraries`, `have` | Which of your offered players I add, whether with their game libraries, and what I already hold: `have` maps `"<player slug>/<object_id>"` to that sensor's `digest`. |
+| `sensor` | `player`, `object_id`, `data`, `digest` | One sensor, in full. `data` holds `state`, `attributes`, `last_changed`, and `last_updated`. `digest` is the SHA-256 of `state`, `attributes`, and `art`, as compact JSON with sorted keys. |
+| `drop_sensor` | `player`, `object_id` | That sensor is gone. |
+| `art` | `hash`, `data` | An image a sensor already sent names in its `art` map, base64. Sent after that sensor, once for each connection. |
+| `bye` | `reason: "removed"` | I removed you as a friend. |
+
+Each side sends `offer` and `accept` when the link opens and whenever its owner changes them. It then sends each granted sensor in full, followed by changes only. A sensor whose digest matches the friend's `have` isn't sent, so a reconnect sends only what changed meanwhile; a sensor in `have` that's no longer granted gets a `drop_sensor`. A copy that differs only in its timestamps isn't sent either. A sensor is granted when the owner shares that player with the friend, the friend accepted that player, and, for `object_id`s starting with `library`, the friend asked for libraries.
+
+Each side enforces its own choices and doesn't rely on the other to filter anything. The receiving side also checks everything it gets:
+- names and IDs must follow the patterns above;
+- at most 200 sensors for each player, 4 MiB for each sensor, and 8 MiB for each message;
+- at most 128 MiB stored for each friend, sensors and images together. Past that, new sensors and images are refused, and sensors already held can still change if they don't grow past it;
+- a friend sending faster than 50 messages a second, or 1 MiB a second, is slowed down, not cut off;
+- addresses in attributes are kept only for game image services (Steam, Xbox, PlayStation, SteamGridDB, Epic Games, GOG, Ubisoft, Nintendo, and Discord's image servers) and for Gaming Status's own cached artwork paths (`/local/gaming_status_cache/…` and `/local/gaming_status/…`). Any other address is removed;
+- unless the owner turned on **Share gamertags** for that friend, gamertags, display names, and Discord pictures are removed before sending;
+- `art` maps keep only well-formed entries, with sources from the same game image services: up to 10,000 with a source (a game library names up to four images for each game), and up to 200 sent as bytes. An `art` message is accepted only for an image a received sensor names, and only if it's a PNG, JPEG, GIF, or WebP image of at most 2 MiB whose SHA-256 matches.
+
+### Close codes
+
+| Code | Meaning | The guest |
+|---|---|---|
+| 4001 | Unknown key: the host removed this friend. | Stops, and shows **Removed you**. |
+| 4004 | Unsupported protocol. | Stops. |
+| 4005 | Removed by the other side. | Stops, and shows **Removed you**. |
+| 4006 | Didn't say hello in time. | Reconnects. |
+| 4007 | Paused by the host. | Retries about once a minute. |
