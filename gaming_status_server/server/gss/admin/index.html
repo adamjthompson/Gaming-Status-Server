@@ -48,6 +48,8 @@
   .pill.paused { color: var(--muted); border-style: dashed; }
   /* Pause and Resume share one button; a fixed width keeps the row from shifting. */
   button.toggle { min-width: 6.5em; }
+  button.info { padding: 0 4px; margin-left: 4px; border: none; background: none; color: var(--muted); font-size: 15px; line-height: 1; vertical-align: middle; }
+  button.info:hover, button.info[aria-expanded=true] { color: var(--text); }
   .empty { color: var(--muted); margin: 0; }
   .hint { font-size: 13px; margin: 8px 0 0; }
   .warning { color: var(--warn); font-size: 13px; margin-top: 4px; }
@@ -131,6 +133,8 @@ async function api(path, body) {
 
 // Revoked devices are removed automatically after this many days (see store.py).
 const REVOKED_KEEP_DAYS = 30;
+// Devices whose ⓘ note is open; kept across the 10-second refresh.
+const openNotes = new Set();
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -226,8 +230,18 @@ function render() {
     statusCell.append(pill);
     if (d.takes_over && !d.revoked) {
       if (d.approved) {
-        // Done with: kept out of the way, in the status's tooltip.
-        pill.title = `Took over an existing sensor (sensor.gsa_${d.profile})`;
+        // Done with: kept out of the way, behind an ⓘ on the status's line.
+        const open = openNotes.has(d.id);
+        const info = el('button', 'ⓘ', 'info');
+        info.type = 'button';
+        info.setAttribute('aria-label', 'About this device\'s sensor');
+        info.setAttribute('aria-expanded', String(open));
+        info.addEventListener('click', () => {
+          if (openNotes.has(d.id)) openNotes.delete(d.id); else openNotes.add(d.id);
+          render();
+        });
+        statusCell.append(info);
+        if (open) statusCell.append(el('div', `Took over an existing sensor (sensor.gsa_${d.profile})`, 'hint muted'));
       } else {
         statusCell.append(el('div',
           `Uses the name of an existing sensor (sensor.gsa_${d.profile}). Approve only if it's that computer.`,

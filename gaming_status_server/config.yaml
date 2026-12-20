@@ -1,5 +1,5 @@
 name: Gaming Status Server
-version: "0.4.2"
+version: "0.4.3"
 slug: gaming_status_server
 description: Remote game tracking for Gaming Status
 url: https://github.com/adamjthompson/Gaming-Status-Server

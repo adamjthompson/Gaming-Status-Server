@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- **The "Took over an existing sensor" note is behind an ⓘ.** In 0.4.2 it moved into a tooltip, which only appeared after hovering, and never in Home Assistant's apps or on touch screens. Now an ⓘ next to the device's status shows the note when you select it, and hides it when you select it again. The device list keeps its normal height until you open it.
+
 ## 0.4.2
 
 - **Open public page button.** With **Public page** on and a public URL set, the web UI has a button that opens the page in a new tab. If the page needs its private link, which the Server doesn't have, the web UI says to use the link in Gaming Status's public page settings instead.
