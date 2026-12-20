@@ -40,7 +40,7 @@ async def run() -> None:
     relay = Relay(store, relay_broker)
 
     page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
-    link = HomeAssistantLink(relay_broker, store)
+    link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug)
     public = web.AppRunner(create_public_app(
         store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
         page=page, on_paired=link.changed,

@@ -196,7 +196,9 @@ def create_admin_app(
         if store.get_device(device_id) is None:
             raise web.HTTPNotFound()
         if action == "revoke":
-            store.revoke(device_id, clock())
+            body = await read_json(request) if request.can_read_body else {}
+            # Removing its sensor needs the Home Assistant link to do it.
+            store.revoke(device_id, clock(), remove_sensor=bool(link) and body.get("remove_sensor") is True)
             await relay.revoke(device_id)
         elif action == "approve":
             store.approve(device_id)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -59,6 +60,9 @@ class Settings:
     # Serve Gaming Status's public page from Home Assistant at this address
     # (page_proxy.py); None leaves the page off.
     home_assistant_url: str | None = None
+    # The app's slug under the Supervisor (for a link that opens its web UI);
+    # empty outside Home Assistant or if the Supervisor didn't say.
+    app_slug: str = ""
 
 
 def parse_public_url(value: object) -> str | None:
@@ -135,6 +139,22 @@ async def _supervisor_mqtt(token: str) -> MqttSettings:
     )
 
 
+async def _supervisor_slug(token: str) -> str:
+    """This app's slug, such as 1a2b3c4d_gaming_status_server. Never fatal:
+    without it, Gaming Status just can't link straight to the web UI."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.get(
+                "http://supervisor/addons/self/info", headers={"Authorization": f"Bearer {token}"}
+            ) as resp:
+                if resp.status != 200:
+                    return ""
+                slug = str(((await resp.json()).get("data") or {}).get("slug") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+    return slug if re.fullmatch(r"[a-z0-9_]{1,64}", slug) else ""
+
+
 async def load_settings(env: dict[str, str] | None = None) -> Settings:
     env = dict(os.environ if env is None else env)
     data_dir = Path(env.get("GSS_DATA_DIR", "/data"))
@@ -158,6 +178,7 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
             ),
             admin_allowed_clients=(INGRESS_PROXY,),
             admin_allowed_hosts=None,
+            app_slug=await _supervisor_slug(env["SUPERVISOR_TOKEN"]),
         )
 
     if not env.get("MQTT_HOST"):

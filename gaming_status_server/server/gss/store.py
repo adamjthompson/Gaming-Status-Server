@@ -59,6 +59,7 @@ _ADDED_COLUMNS = (
     ("devices", "player", "TEXT"),
     ("devices", "new_player", "INTEGER NOT NULL DEFAULT 0"),
     ("devices", "assign_pending", "INTEGER NOT NULL DEFAULT 0"),
+    ("devices", "clear_pending", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Revoked devices stay listed this long, then are removed automatically.
@@ -359,10 +360,49 @@ class Store:
         self._db.execute("COMMIT")
         return removed
 
-    def revoke(self, device_id: str, now: float) -> bool:
+    def revoke(self, device_id: str, now: float, remove_sensor: bool = False) -> bool:
+        """Cut a device off for good. remove_sensor: also remove what it
+        stored on the broker (its sensor, update entity, and Ubisoft data),
+        which the Home Assistant link does next (pending_clears)."""
         return self._db.execute(
-            "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (now, device_id)
+            "UPDATE devices SET revoked_at = ?, clear_pending = ? WHERE id = ? AND revoked_at IS NULL",
+            (now, int(remove_sensor), device_id),
         ).rowcount > 0
+
+    def pending_clears(self) -> list[tuple[str, str, list[str]]]:
+        """(device id, profile, topics) for revoked devices whose stored
+        messages are to be removed: discovery configs first, so Home
+        Assistant removes the entities before their data goes."""
+        result = []
+        for row in self._db.execute(
+            "SELECT id, profile FROM devices WHERE clear_pending = 1 AND revoked_at IS NOT NULL"
+        ).fetchall():
+            profile = row["profile"]
+            first = [
+                f"homeassistant/sensor/gsa_{profile}/config",
+                f"homeassistant/update/gsa_{profile}/config",
+            ]
+            stored = [
+                r["topic"]
+                for r in self._db.execute("SELECT topic FROM retained WHERE device_id = ?", (row["id"],))
+            ]
+            rest = [
+                f"homeassistant/sensor/gsa_{profile}/state",
+                f"homeassistant/update/gsa_{profile}/state",
+            ]
+            topics = first + sorted(t for t in set(stored + rest) if t not in first)
+            result.append((row["id"], profile, topics))
+        return result
+
+    def clearing(self, device_id: str) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NOT NULL AND clear_pending = 1", (device_id,)
+        ).fetchone()
+        return row is not None
+
+    def clear_done(self, device_id: str) -> None:
+        self._db.execute("UPDATE devices SET clear_pending = 0 WHERE id = ?", (device_id,))
+        self._db.execute("DELETE FROM retained WHERE device_id = ?", (device_id,))
 
     def delete_device(self, device_id: str) -> bool:
         """Remove a revoked device from the list."""

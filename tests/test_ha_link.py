@@ -7,10 +7,12 @@ import pytest
 
 from gss.admin_app import create_admin_app
 from gss.ha_link import (
+    APPROVE_TOPIC,
     ASSIGN_PREFIX,
     AVAILABILITY_TOPIC,
     DISCOVERY_TOPIC,
     PLAYERS_TOPIC,
+    REMOVED_PREFIX,
     STATE_TOPIC,
     HomeAssistantLink,
     parse_players,
@@ -207,3 +209,71 @@ async def test_close_doesnt_wait_for_a_silent_broker(broker, store, monkeypatch)
     started = asyncio.get_running_loop().time()
     await link.close()
     assert asyncio.get_running_loop().time() - started < 1
+
+
+async def test_states_its_app_slug(broker, store):
+    link = HomeAssistantLink(broker, store, sleep=no_sleep, app_slug="1a2b3c4d_gaming_status_server")
+    link.start()
+    await eventually(lambda: published(broker, STATE_TOPIC))
+    assert published(broker, STATE_TOPIC)[-1]["app_slug"] == "1a2b3c4d_gaming_status_server"
+    await link.close()
+
+
+async def test_approves_waiting_devices_for_gaming_status(link, broker, store, clock):
+    waiting = pair(store, clock, "Sam's laptop", "sam_laptop", approve_required=True)
+    later = pair(store, clock, "Later", "later", approve_required=True)
+    revoked = pair(store, clock, "Gone", "gone", approve_required=True)
+    store.revoke(revoked.id, clock())
+    session = broker.sessions[-1]
+    assert APPROVE_TOPIC in session.subscriptions
+    # Only the devices it names, and only while they're waiting.
+    request = json.dumps({"ids": [waiting.id, revoked.id, "nonsense", 5]}).encode()
+    await session.inbox.put((APPROVE_TOPIC, request, True))
+    await eventually(lambda: store.get_device(waiting.id).approved)
+    assert not store.get_device(later.id).approved
+    assert not store.get_device(revoked.id).approved
+    # The request is removed once handled, and the waiting list updated.
+    await eventually(lambda: (APPROVE_TOPIC, b"", True) in broker.published)
+    await eventually(lambda: [d["label"] for d in published(broker, STATE_TOPIC)[-1]["waiting"]] == ["Later"])
+    # Junk is ignored.
+    await session.inbox.put((APPROVE_TOPIC, b"nonsense", True))
+    await asyncio.sleep(0.05)
+    assert not store.get_device(later.id).approved
+
+
+async def test_revoke_can_remove_the_sensor(link, broker, store, clock):
+    device = pair(store, clock, "Sam's laptop", "sam_laptop")
+    store.record_retained(device.id, "gaming_status_agent/sam_laptop/ubisoft/icon/1/2", 100)
+    store.record_retained(device.id, "homeassistant/sensor/gsa_sam_laptop/state", 50)
+    kept = pair(store, clock, "Kept", "kept")
+    store.revoke(kept.id, clock())              # revoked without removing
+    store.revoke(device.id, clock(), remove_sensor=True)
+    assert store.clearing(device.id) and not store.clearing(kept.id)
+    link.changed()
+    await eventually(lambda: not store.pending_clears())
+    assert published(broker, REMOVED_PREFIX + "sam_laptop") == [
+        {"sensor_unique_id": "gsa_sam_laptop", "sensor": "sensor.gsa_sam_laptop"}
+    ]
+    assert published(broker, REMOVED_PREFIX + "kept") == []
+    removed_at = [t for t, _, _ in broker.published].index(REMOVED_PREFIX + "sam_laptop")
+    config_at = [t for t, _, _ in broker.published].index("homeassistant/sensor/gsa_sam_laptop/config")
+    assert removed_at < config_at
+    cleared = [t for t, p, retain in broker.published if p == b"" and retain]
+    assert cleared[:2] == ["homeassistant/sensor/gsa_sam_laptop/config", "homeassistant/update/gsa_sam_laptop/config"]
+    assert set(cleared) == {
+        "homeassistant/sensor/gsa_sam_laptop/config", "homeassistant/update/gsa_sam_laptop/config",
+        "homeassistant/sensor/gsa_sam_laptop/state", "homeassistant/update/gsa_sam_laptop/state",
+        "gaming_status_agent/sam_laptop/ubisoft/icon/1/2",
+    }
+    assert store.retained_usage(device.id) == (0, 0)
+    assert not any("kept" in t for t in cleared)
+
+
+async def test_admin_revoke_option(aiohttp_client, tmp_path, store, relay, link, clock):
+    admin = await aiohttp_client(create_admin_app(make_settings(tmp_path), store, relay, link=link))
+    one = pair(store, clock, "One", "one")
+    two = pair(store, clock, "Two", "two")
+    assert (await admin.post(f"/api/devices/{one.id}/revoke", json={"remove_sensor": True})).status == 200
+    assert (await admin.post(f"/api/devices/{two.id}/revoke", json={})).status == 200   # not asked: keep it
+    assert store.get_device(one.id).revoked and store.get_device(two.id).revoked
+    assert not store.clearing(two.id)

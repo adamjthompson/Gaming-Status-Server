@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- **Revoke can remove the device's sensor.** When you revoke a device, you can choose to also remove its sensor, its update entity, and its Ubisoft data from Home Assistant. With Gaming Status 2026.12.12 or later, the sensor is also taken off the player it belonged to; the player's play history is kept. The option is selected by default, except for a device that replaced an existing sensor, since that computer may have gone back to MQTT.
+- **Approve all waiting devices from Home Assistant.** With Gaming Status 2026.12.12 or later, the Repairs issue for devices waiting for approval links straight to this app's web UI, whether or not it's in the sidebar. Select **Submit** in the issue to approve all the devices it lists.
+- **Tidier device list.** For a revoked device, the date it leaves the list is now behind the ⓘ, like the note for a device that replaced an existing sensor. That note is now shorter: "Replaced gsa_<name>". **Pause**, **Resume**, **Rename**, and **Revoke** are now icon buttons, with their names shown on hover and read by screen readers.
+
 ## 0.5.0
 
 - **Choose a player for an invite.** When Gaming Status 2026.12.11 or later shares the Server's MQTT broker, the invite form lists your Gaming Status players, plus **New player…**. Once the device is approved and its sensor appears in Home Assistant, Gaming Status adds the sensor to that player, or creates the new player with it. If the sensor already belongs to someone else, or the player was removed in the meantime, Gaming Status leaves it alone and explains why in **Settings → Repairs**. With an older Gaming Status, or none, the form looks as before.

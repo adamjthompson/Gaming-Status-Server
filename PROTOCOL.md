@@ -223,7 +223,9 @@ These topics are between the Server and the Gaming Status integration, through t
 |---|---|---|
 | `gaming_status/players` | Gaming Status | `{"players": ["Sam", …]}`: the player names, for the invite form. Published whenever Gaming Status starts or reloads. |
 | `gaming_status_server/availability` | Server | `online`, or `offline` (also its MQTT will). |
-| `gaming_status_server/state` | Server | `{"version": "…", "waiting": [{"id", "label", "profile", "takes_over"}]}`: devices waiting for approval. Published when it changes. |
+| `gaming_status_server/state` | Server | `{"version": "…", "waiting": [{"id", "label", "profile", "takes_over"}], "app_slug": "…"}`: devices waiting for approval. `app_slug` (0.5.1, only under Home Assistant) is the app's Supervisor slug, for a link to its web UI. Published when it changes. |
+| `gaming_status_server/approve` | Gaming Status | `{"ids": ["…"]}`: approve these devices, if they're still waiting (0.5.1). The Server clears the topic once it's handled. |
+| `gaming_status_server/removed/<profile>` | Server | `{"sensor_unique_id": "gsa_<profile>", "sensor": "sensor.gsa_<profile>"}`: sent when a device is revoked with **Also remove** selected, just before the Server clears that device's topics (0.5.1). Gaming Status takes the sensor off any player that uses it, keeps the player's play history, and clears this topic. |
 | `gaming_status_server/assign/<profile>` | Server | `{"sensor_unique_id": "gsa_<profile>", "sensor": "sensor.gsa_<profile>", "player": "Sam", "new_player": false}`: an approved device whose invite named a player. Gaming Status adds the sensor to the player once the sensor exists, then clears the topic with an empty retained message. It ignores a message whose `sensor_unique_id` doesn't match the topic's profile. |
 
 The Server also publishes a discovery config, `homeassistant/sensor/gaming_status_server/waiting_for_approval/config`, for its **Devices waiting for approval** sensor.

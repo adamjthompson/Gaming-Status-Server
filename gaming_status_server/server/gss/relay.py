@@ -235,7 +235,11 @@ class Relay:
             if self._sessions.get(device.id) is session:
                 del self._sessions[device.id]
             if broker is not None:
-                publish_will = session.end_reason not in ("bye", "replaced")
+                # No Offline for a device whose sensor is being removed: it
+                # would arrive after the removal and be left behind.
+                publish_will = session.end_reason not in ("bye", "replaced") and not (
+                    session.end_reason == "revoked" and self._store.clearing(device.id)
+                )
                 try:
                     await broker.close(publish_will)
                 except Exception as err:  # noqa: BLE001

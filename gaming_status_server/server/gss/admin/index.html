@@ -48,12 +48,21 @@
   .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
   .pill.paused { color: var(--muted); border-style: dashed; }
   /* Pause and Resume share one button; a fixed width keeps the row from shifting. */
-  button.toggle { min-width: 6.5em; }
+  button.icon { padding: 6px; line-height: 0; vertical-align: middle; }
+  button.icon svg { width: 20px; height: 20px; fill: currentColor; }
+  button.icon:hover { border-color: var(--accent); }
+  button.icon.danger:hover { border-color: var(--bad); }
   button.info { padding: 0 4px; margin-left: 4px; border: none; background: none; color: var(--muted); font-size: 15px; line-height: 1; vertical-align: middle; }
   button.info:hover, button.info[aria-expanded=true] { color: var(--text); }
   .empty { color: var(--muted); margin: 0; }
   .hint { font-size: 13px; margin: 8px 0 0; }
   .warning { color: var(--warn); font-size: 13px; margin-top: 4px; }
+  dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 20px; max-width: 30em; }
+  dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  dialog h2 { margin-bottom: 8px; }
+  dialog label { display: flex; gap: 8px; align-items: flex-start; margin: 14px 0 4px; }
+  dialog label input { margin-top: 4px; }
+  dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   .copy-status { margin-left: 8px; font-size: 13px; }
   .copy-status.ok { color: var(--ok); } .copy-status.bad { color: var(--warn); }
   @media (max-width: 640px) { .invite { grid-template-columns: 1fr; } .hide-narrow { display: none; } }
@@ -120,6 +129,19 @@
   </section>
 </main>
 
+<dialog id="revoke-dialog">
+  <form method="dialog">
+    <h2 id="revoke-title"></h2>
+    <p style="margin:0">It stops reporting right away and needs a new invite to reconnect. To stop it for now and bring it back later, use Pause instead.</p>
+    <label><input type="checkbox" id="revoke-remove" checked><span>Also remove <code id="revoke-sensor"></code> from Home Assistant, with its Ubisoft data<br>
+      <span class="muted hint">Leave this off if that computer now reports to Home Assistant over MQTT.</span></span></label>
+    <div class="buttons">
+      <button value="cancel">Cancel</button>
+      <button value="revoke" class="danger">Revoke</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 // Every request uses a relative URL, so the page works behind Home
 // Assistant's ingress path. Text from devices is always set with
@@ -163,6 +185,23 @@ function renderPlayers(players) {
   newName.hidden = select.value !== NEW_PLAYER;
 }
 
+// Revoke's confirmation. Resolves to whether to remove the device's sensor
+// too, or null if cancelled.
+function askRevoke(d) {
+  const dialog = document.getElementById('revoke-dialog');
+  document.getElementById('revoke-title').textContent = `Revoke "${d.label}"?`;
+  document.getElementById('revoke-sensor').textContent = `sensor.gsa_${d.profile}`;
+  // A device that took over a sensor may have moved back to MQTT since.
+  document.getElementById('revoke-remove').checked = !d.takes_over;
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'revoke' ? document.getElementById('revoke-remove').checked : null);
+    }, {once: true});
+    dialog.returnValue = '';
+    dialog.showModal();
+  });
+}
+
 function el(tag, text, cls) {
   const node = document.createElement(tag);
   if (text !== undefined && text !== null) node.textContent = text;
@@ -195,6 +234,32 @@ function showError(message) {
   const box = el('div', message, 'notice error');
   document.getElementById('notices').prepend(box);
   setTimeout(() => box.remove(), 8000);
+}
+
+// Icons from Material Design Icons (Pictogrammers, Apache License 2.0), the
+// set Home Assistant uses.
+const ICONS = {
+  pause: 'M14,19H18V5H14M6,19H10V5H6V19Z',
+  resume: 'M8,5.14V19.14L19,12.14L8,5.14Z',
+  rename: 'M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z',
+  revoke: 'M12 2C17.5 2 22 6.5 22 12S17.5 22 12 22 2 17.5 2 12 6.5 2 12 2M12 4C10.1 4 8.4 4.6 7.1 5.7L18.3 16.9C19.3 15.5 20 13.8 20 12C20 7.6 16.4 4 12 4M16.9 18.3L5.7 7.1C4.6 8.4 4 10.1 4 12C4 16.4 7.6 20 12 20C13.9 20 15.6 19.4 16.9 18.3Z',
+};
+
+// A button showing only an icon; label is its name for screen readers and
+// its tooltip.
+// `label` is the button's name; `hint`, if given, is added to its hover text.
+function iconButton(icon, label, onClick, cls, hint) {
+  const b = button('', onClick, `icon ${cls || ''}`.trim());
+  b.setAttribute('aria-label', label);
+  b.title = hint ? `${label}: ${hint}` : label;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICONS[icon]);
+  svg.append(path);
+  b.append(svg);
+  return b;
 }
 
 function button(text, onClick, cls) {
@@ -256,20 +321,12 @@ function render() {
     const statusCell = el('td');
     const pill = el('span', status[0], `pill ${status[1]}`);
     statusCell.append(pill);
+    // Notes that are only good to know sit behind an ⓘ on the status's
+    // line, so the list keeps its layout.
+    const notes = [];
     if (d.takes_over && !d.revoked) {
       if (d.approved) {
-        // Done with: kept out of the way, behind an ⓘ on the status's line.
-        const open = openNotes.has(d.id);
-        const info = el('button', 'ⓘ', 'info');
-        info.type = 'button';
-        info.setAttribute('aria-label', 'About this device\'s sensor');
-        info.setAttribute('aria-expanded', String(open));
-        info.addEventListener('click', () => {
-          if (openNotes.has(d.id)) openNotes.delete(d.id); else openNotes.add(d.id);
-          render();
-        });
-        statusCell.append(info);
-        if (open) statusCell.append(el('div', `Took over an existing sensor (sensor.gsa_${d.profile})`, 'hint muted'));
+        notes.push(`Replaced gsa_${d.profile}`);
       } else {
         statusCell.append(el('div',
           `Uses the name of an existing sensor (sensor.gsa_${d.profile}). Approve only if it's that computer.`,
@@ -277,7 +334,20 @@ function render() {
       }
     }
     if (d.revoked && d.revoked_at) {
-      statusCell.append(el('div', `Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`, 'hint muted'));
+      notes.push(`Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`);
+    }
+    if (notes.length) {
+      const open = openNotes.has(d.id);
+      const info = el('button', 'ⓘ', 'info');
+      info.type = 'button';
+      info.setAttribute('aria-label', 'More about this device');
+      info.setAttribute('aria-expanded', String(open));
+      info.addEventListener('click', () => {
+        if (openNotes.has(d.id)) openNotes.delete(d.id); else openNotes.add(d.id);
+        render();
+      });
+      statusCell.append(info);
+      if (open) for (const note of notes) statusCell.append(el('div', note, 'hint muted'));
     }
     tr.append(statusCell);
     tr.append(el('td', d.profile, 'hide-narrow'));
@@ -290,22 +360,21 @@ function render() {
       if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
       // One button, in one place: Pause while active, Resume while paused.
       if (d.approved) {
-        const toggle = button(d.paused ? 'Resume' : 'Pause', async () => {
-          state = await api(`api/devices/${d.id}/${d.paused ? 'resume' : 'pause'}`, {}); render();
-        }, 'toggle');
-        toggle.title = d.paused
-          ? 'Let this device report again. It reconnects by itself within about a minute.'
-          : 'Stop this device reporting for now. It keeps its pairing, so Resume brings it back without a new invite.';
-        actions.append(toggle);
+        actions.append(iconButton(d.paused ? 'resume' : 'pause', d.paused ? 'Resume' : 'Pause',
+          async () => { state = await api(`api/devices/${d.id}/${d.paused ? 'resume' : 'pause'}`, {}); render(); },
+          '', d.paused
+            ? 'let this device report again. It reconnects by itself within about a minute.'
+            : 'stop this device reporting for now. It keeps its pairing, so Resume brings it back without a new invite.'));
       }
-      actions.append(button('Rename', async () => {
+      actions.append(iconButton('rename', 'Rename', async () => {
         const label = prompt('New name for this device', d.label);
         if (label === null) return;
         state = await api(`api/devices/${d.id}/rename`, {label}); render();
       }));
-      actions.append(button('Revoke', async () => {
-        if (!confirm(`Revoke "${d.label}"? It stops reporting right away and needs a new invite to reconnect. To stop it for now and bring it back later, use Pause instead.`)) return;
-        state = await api(`api/devices/${d.id}/revoke`, {}); render();
+      actions.append(iconButton('revoke', 'Revoke', async () => {
+        const choice = await askRevoke(d);
+        if (choice === null) return;
+        state = await api(`api/devices/${d.id}/revoke`, {remove_sensor: choice}); render();
       }, 'danger'));
     } else {
       actions.append(button('Remove', async () => { state = await api(`api/devices/${d.id}/delete`, {}); render(); }));

@@ -33,7 +33,12 @@ _LOG = logging.getLogger(__name__)
 AVAILABILITY_TOPIC = "gaming_status_server/availability"
 STATE_TOPIC = "gaming_status_server/state"
 ASSIGN_PREFIX = "gaming_status_server/assign/"
+# A revoked device's sensor is being removed: Gaming Status takes it off its
+# player too.
+REMOVED_PREFIX = "gaming_status_server/removed/"
 PLAYERS_TOPIC = "gaming_status/players"
+# From Gaming Status's Repairs issue: approve these waiting devices.
+APPROVE_TOPIC = "gaming_status_server/approve"
 DISCOVERY_TOPIC = "homeassistant/sensor/gaming_status_server/waiting_for_approval/config"
 
 CHECK_SECONDS = 2.0
@@ -83,9 +88,10 @@ def parse_players(payload: bytes) -> list[str] | None:
 
 
 class HomeAssistantLink:
-    def __init__(self, broker: Broker, store: Store, sleep: Callable = asyncio.sleep):
+    def __init__(self, broker: Broker, store: Store, sleep: Callable = asyncio.sleep, app_slug: str = ""):
         self._broker = broker
         self._store = store
+        self._app_slug = app_slug
         self._sleep = sleep
         # The players Gaming Status reported; None until it has (an older
         # Gaming Status never does, and the invite form then hides the field).
@@ -125,7 +131,29 @@ class HomeAssistantLink:
             {"id": d.id, "label": d.label, "profile": d.profile, "takes_over": d.takes_over}
             for d in self._store.waiting_for_approval()
         ]
-        return json.dumps({"version": __version__, "waiting": waiting}, sort_keys=True).encode()
+        state: dict = {"version": __version__, "waiting": waiting}
+        if self._app_slug:
+            state["app_slug"] = self._app_slug
+        return json.dumps(state, sort_keys=True).encode()
+
+    def approve(self, payload: bytes) -> int:
+        """Approve the devices a gaming_status_server/approve message names,
+        if they're still waiting. Returns how many were approved."""
+        try:
+            data = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return 0
+        ids = data.get("ids") if isinstance(data, dict) else None
+        if not isinstance(ids, list):
+            return 0
+        waiting = {d.id for d in self._store.waiting_for_approval()}
+        approved = 0
+        for device_id in ids[:MAX_PLAYERS]:
+            if isinstance(device_id, str) and device_id in waiting and self._store.approve(device_id):
+                approved += 1
+        if approved:
+            _LOG.info("Gaming Status approved %d waiting device(s)", approved)
+        return approved
 
     async def _run(self) -> None:
         attempt = 0
@@ -142,6 +170,7 @@ class HomeAssistantLink:
                 await session.publish(DISCOVERY_TOPIC, json.dumps(discovery_config()).encode(), 1, True)
                 await session.publish(AVAILABILITY_TOPIC, b"online", 1, True)
                 await session.subscribe(PLAYERS_TOPIC)
+                await session.subscribe(APPROVE_TOPIC)
                 reader = asyncio.create_task(self._read(session))
                 try:
                     while True:
@@ -177,6 +206,11 @@ class HomeAssistantLink:
                 players = parse_players(payload)
                 if players is not None:
                     self.players = players
+            elif topic == APPROVE_TOPIC and payload:
+                self.approve(payload)
+                # Handled: remove the request, so it isn't applied again.
+                await session.publish(APPROVE_TOPIC, b"", 1, True)
+                self.changed()
 
     async def _publish_news(self, session: BrokerSession) -> None:
         state = self.state_payload()
@@ -193,3 +227,11 @@ class HomeAssistantLink:
             await session.publish(ASSIGN_PREFIX + profile, json.dumps(message).encode(), 1, True)
             self._store.assignment_sent(device_id)
             _LOG.info("Asked Gaming Status to add sensor.gsa_%s to player %s", profile, player)
+        for device_id, profile, topics in self._store.pending_clears():
+            # First, while Home Assistant still has the sensor to look up.
+            removed = {"sensor_unique_id": f"gsa_{profile}", "sensor": f"sensor.gsa_{profile}"}
+            await session.publish(REMOVED_PREFIX + profile, json.dumps(removed).encode(), 1, True)
+            for topic in topics:
+                await session.publish(topic, b"", 1, True)
+            self._store.clear_done(device_id)
+            _LOG.info("Removed sensor.gsa_%s and %d stored message(s) of a revoked device", profile, len(topics))
