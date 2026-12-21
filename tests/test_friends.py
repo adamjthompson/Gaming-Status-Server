@@ -66,7 +66,9 @@ class Side:
 
     def __init__(self, tmp_path, name):
         self.store = Store(tmp_path / f"{name}.db")
-        self.friends = Friends(self.store, sleep=lambda s: asyncio.sleep(0.02))
+        # Images on disk, as the Server keeps them.
+        self.friends = Friends(self.store, sleep=lambda s: asyncio.sleep(0.02),
+                               art_folder=tmp_path / f"{name}_art")
         self.relay = Relay(self.store, FakeBroker())
         self.changes = 0
         self.friends.on_change = self._changed

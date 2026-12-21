@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.5
+
+Performance and clean-up changes from the same review. Nothing changes in how the Server looks or what it shares.
+
+- **Stays responsive on slower storage.** The database no longer waits for the disk after every stored message, and each device's storage totals are kept in memory instead of being added up for every message. Large updates, such as a full set of Ubisoft icons, no longer hold up other devices on an SD card.
+- **Uses less memory with friends.** Images you share with friends are kept on disk instead of in memory, so they no longer need up to 1 GiB. Each shared sensor is prepared once for all your friends instead of once for each friend, and Gaming Status can share at most 5,000 sensors through the Server.
+- **Stops quickly.** Friend connections close at the same time when the Server stops, so it stops within a few seconds even when a friend's Server doesn't answer.
+- **Keeps less in the database and logs.**
+  - Invites used or expired more than 30 days ago are removed.
+  - With debug logging on, the access log no longer shows invite codes or the public page's key.
+  - Messages from a friend's Server are shortened and kept to one line in the log and the web UI.
+  - A friend's answer to an invite link is limited to 16 KiB.
+- **Without the Home Assistant app store:** the log warns at startup when the web UI has no password.
+- **Docs:** the Security section explains that anything that can log in to your MQTT broker is trusted.
+
 ## 0.6.4
 
 Security fixes from a review of the Server. Update both Servers of a friend link: friends need 0.6.4 or later on both sides.

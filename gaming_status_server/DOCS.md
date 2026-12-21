@@ -118,13 +118,14 @@ What's shared for each player is what Gaming Status shows for them: their curren
 - Connections that haven't identified themselves yet are limited, per address and overall, and dropped after 10 seconds, so idle connections can't tie the Server up. A home's IPv6 addresses count as one address. Pairing, devices, and friends each have their own slots.
 - A friend's Server must show its key before its connection may send more than a few KB, so someone who isn't your friend can't make the Server use up memory.
 - Visitors to the public page can only cause so many requests to Home Assistant, each on their own and all together, so one visitor can't use up Home Assistant's limit for everyone.
+- **Your MQTT broker is trusted.** Anything that can log in to it can already create and change Home Assistant entities directly. It can also act for the Server and Gaming Status, for example approving waiting devices or taking a sensor off a player. Give broker accounts only to apps you trust, and don't make the broker reachable from the internet.
 - To report a security problem, see [SECURITY.md](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/SECURITY.md). Please don't open a public issue for it.
 
 ## Without the Home Assistant app store (Container or Core)
 
 Run the Server with Docker Compose: copy [docker-compose.example.yml](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/docker-compose.example.yml) next to this repository's `gaming_status_server` folder, fill in your MQTT broker and public URL, and start it. To serve the public page, set `PUBLIC_PAGE` to `true` and `HOME_ASSISTANT_URL` to Home Assistant's address on your network, such as `http://192.168.1.10:8123`. The file includes an optional Cloudflare Tunnel service. Its version is pinned, so updating it is your choice: the file says how.
 
-The web UI is at `http://localhost:8097` on the computer running it. It has no login of its own, so by default it only answers on that computer. To open it from another device, follow the comments in the file and set `ADMIN_PASSWORD`.
+The web UI is at `http://localhost:8097` on the computer running it. It has no login of its own, so by default it only answers on that computer. To open it from another device, follow the comments in the file and set `ADMIN_PASSWORD`. Until a password or `ADMIN_ALLOWED_CLIENTS` is set, the Server's log reminds you at startup that the web UI has no password.
 
 ## Troubleshooting
 

@@ -31,6 +31,7 @@ from aiohttp import web
 
 from . import PROTOCOL_VERSION
 from . import page_proxy
+from .friends import FRIEND_PROTOCOL
 from .ratelimit import FailureLimiter, PendingLimiter, busy_response
 from .relay import Relay
 from .store import PairingError, Store, device_profile
@@ -278,7 +279,7 @@ def create_public_app(
                         {"error": err.code, "message": "That friend invite isn't valid. Invites work once and "
                          "expire; ask your friend for a new one."}, status=err.status)
                 friends.on_change()
-                return web.json_response({"protocol": 1, "key": key, "websocket": "/api/v1/friend"})
+                return web.json_response({"protocol": FRIEND_PROTOCOL, "key": key, "websocket": "/api/v1/friend"})
             finally:
                 pair_pending.release(address)
 

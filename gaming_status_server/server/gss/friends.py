@@ -50,6 +50,7 @@ import json
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -154,6 +155,14 @@ MAX_EXPECTED_ART = 20_000
 MAX_HAVE = 10_000
 _HAVE_KEY_RE = re.compile(r"^[a-z0-9_]{1,80}/(sensor|binary_sensor)\.[a-z0-9_]{1,100}$")
 MAX_LOCAL_ART = 2_000
+# Gaming Status's shared sensors this Server keeps to send to friends.
+MAX_LOCAL_SENSORS = 5_000
+# A friend's answer to an invite link, and the text from it that's logged
+# or shown.
+MAX_REPLY = 16 * 1024
+MAX_SHOWN = 300
+# How long shutdown waits for friend connections to close.
+SHUTDOWN_TIMEOUT = 3
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _ART_EXT = ("jpg", "png", "webp", "gif")
 
@@ -237,6 +246,18 @@ def is_library(object_id: str) -> bool:
 
 def _clip(value: object, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
+
+
+async def _read_limited(resp: aiohttp.ClientResponse, limit: int) -> bytes | None:
+    """A response's body, or None if it's longer than limit."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in resp.content.iter_chunked(8192):
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _names(value: object) -> list[str]:
@@ -372,7 +393,8 @@ class _Link:
     def __init__(self, friend_id: str, ws: Any):
         self.friend_id = friend_id
         self.ws = ws
-        self._pending: dict[tuple, dict] = {}
+        # A message, or its JSON text when it's encoded once for every friend.
+        self._pending: dict[tuple, dict | str] = {}
         self._ready = asyncio.Event()
         self.end_reason: str | None = None
         # Images sent to the friend on this connection, and images the
@@ -385,7 +407,7 @@ class _Link:
         self.have: dict[str, str] = {}
         self.warned_full = False
 
-    def queue(self, key: tuple, msg: dict) -> None:
+    def queue(self, key: tuple, msg: dict | str) -> None:
         # A newer copy keeps its place, so a sensor stays ahead of the
         # images queued after it.
         self._pending[key] = msg
@@ -398,14 +420,65 @@ class _Link:
             while self._pending:
                 key = next(iter(self._pending))
                 msg = self._pending.pop(key)
-                await self.ws.send_str(json.dumps(msg, separators=(",", ":")))
+                await self.ws.send_str(msg if isinstance(msg, str) else json.dumps(msg, separators=(",", ":")))
+
+
+class _LocalArt:
+    """Images Gaming Status published for its shared sensors, by hash. On
+    disk when the Server has a folder for them, so up to MAX_LOCAL_ART
+    images don't sit in memory; the broker sends them all again when the
+    Server starts, so the folder starts empty."""
+
+    def __init__(self, folder: Path | None):
+        self._folder = folder
+        self._memory: dict[str, bytes] = {}
+        self._hashes: set[str] = set()
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            for old in folder.iterdir():
+                if old.is_file():
+                    old.unlink(missing_ok=True)
+
+    def __contains__(self, digest: object) -> bool:
+        return digest in self._hashes
+
+    def __len__(self) -> int:
+        return len(self._hashes)
+
+    def put(self, digest: str, data: bytes) -> None:
+        if self._folder is None:
+            self._memory[digest] = data
+        else:
+            (self._folder / digest).write_bytes(data)
+        self._hashes.add(digest)
+
+    def get(self, digest: str) -> bytes | None:
+        if digest not in self._hashes:
+            return None
+        if self._folder is None:
+            return self._memory.get(digest)
+        try:
+            return (self._folder / digest).read_bytes()
+        except OSError:
+            self._hashes.discard(digest)
+            return None
+
+    def discard(self, digest: str) -> None:
+        if digest not in self._hashes:
+            return
+        self._hashes.discard(digest)
+        if self._folder is None:
+            self._memory.pop(digest, None)
+        else:
+            (self._folder / digest).unlink(missing_ok=True)
 
 
 class Friends:
     def __init__(self, store: Store, clock: Callable[[], float] = time.time,
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable = asyncio.sleep,
                  pending: PendingLimiter | None = None,
-                 http: Callable[[], aiohttp.ClientSession] | None = None):
+                 http: Callable[[], aiohttp.ClientSession] | None = None,
+                 art_folder: Path | None = None):
         self._store = store
         self._clock = clock
         self._monotonic = monotonic
@@ -420,7 +493,11 @@ class Friends:
         self._local: dict[str, dict[str, dict]] = {}
         self._local_topics: dict[str, tuple[str, str]] = {}
         # Images Gaming Status published for shared sensors, by hash.
-        self._local_art: dict[str, bytes] = {}
+        self._local_art = _LocalArt(art_folder)
+        # Each shared sensor's message, encoded once for all friends:
+        # (player, object_id, with gamertags) -> (digest, JSON text).
+        self._encoded: dict[tuple[str, str, bool], tuple[str, str]] = {}
+        self._warned_local_full = False
         # MQTT messages for ha_link to publish (retained), newest per topic.
         self._outbox: dict[str, bytes] = {}
         self.on_change: Callable[[], None] = lambda: None
@@ -439,11 +516,19 @@ class Friends:
             self._maybe_dial(friend)
 
     async def close(self) -> None:
+        """Close every friend connection at once, waiting at most
+        SHUTDOWN_TIMEOUT seconds: a friend that doesn't answer mustn't hold
+        up the Server's stop."""
+        waiting: list[asyncio.Future] = []
         for task in self._dialers.values():
             task.cancel()
+            waiting.append(task)
         for link in list(self._links.values()):
             link.end_reason = "shutdown"
-            await link.ws.close(code=aiohttp.WSCloseCode.GOING_AWAY, message=b"shutdown")
+            waiting.append(asyncio.ensure_future(
+                link.ws.close(code=aiohttp.WSCloseCode.GOING_AWAY, message=b"shutdown")))
+        if waiting:
+            await asyncio.wait(waiting, timeout=SHUTDOWN_TIMEOUT)
         if self._http is not None:
             await self._http.close()
 
@@ -510,6 +595,7 @@ class Friends:
             if old is None:
                 return
             player, object_id = old
+            self._forget_encoded(player, object_id)
             self._local.get(player, {}).pop(object_id, None)
             if not self._local.get(player):
                 self._local.pop(player, None)
@@ -530,11 +616,21 @@ class Friends:
         object_id = data.get("object_id")
         if not player or not isinstance(object_id, str) or not _OBJECT_RE.match(object_id):
             return
+        if topic not in self._local_topics and len(self._local_topics) >= MAX_LOCAL_SENSORS:
+            if not self._warned_local_full:
+                self._warned_local_full = True
+                _LOG.warning("Not sharing more sensors: Gaming Status already shares %d, the most allowed",
+                             MAX_LOCAL_SENSORS)
+            return
         sensor = {k: data[k] for k in ("state", "attributes", "last_changed", "last_updated") if k in data}
         art = clean_art(data.get("art"))
         if art:
             sensor["art"] = art
+        old = self._local_topics.get(topic)
+        if old is not None:
+            self._forget_encoded(*old)
         self._local_topics[topic] = (player, object_id)
+        self._forget_encoded(player, object_id)
         self._local.setdefault(player, {})[object_id] = sensor
         # An unchanged copy (Gaming Status republishes after a restart) isn't
         # sent again: _send_sensor checks what each friend holds.
@@ -556,28 +652,45 @@ class Friends:
             return False
         return object_id is None or friend.their_libraries or not is_library(object_id)
 
-    @staticmethod
-    def _sensor_message(friend: Friend, player: str, object_id: str, sensor: dict) -> dict:
+    def _forget_encoded(self, player: str, object_id: str) -> None:
+        self._encoded.pop((player, object_id, True), None)
+        self._encoded.pop((player, object_id, False), None)
+
+    def _sensor_message(self, friend: Friend, player: str, object_id: str, sensor: dict) -> tuple[str, str]:
+        """(digest, JSON text) of a sensor's message. It's the same for
+        every friend that gets gamertags, and for every one that doesn't, so
+        it's worked out once per change, not once per friend."""
+        key = (player, object_id, friend.share_gamertags)
+        cached = self._encoded.get(key)
+        if cached is not None and self._local.get(player, {}).get(object_id) is sensor:
+            return cached
         data = sensor if friend.share_gamertags else strip_gamertags(sensor)
-        return {"type": "sensor", "player": player, "object_id": object_id, "data": data,
-                "digest": sensor_digest(data)}
+        digest = sensor_digest(data)
+        text = json.dumps({"type": "sensor", "player": player, "object_id": object_id, "data": data,
+                           "digest": digest}, separators=(",", ":"))
+        if self._local.get(player, {}).get(object_id) is sensor:
+            self._encoded[key] = (digest, text)
+        return digest, text
 
     def _send_sensor(self, link: _Link, friend: Friend, player: str, object_id: str, sensor: dict,
                      force: bool = False) -> None:
         """One sensor to a friend, followed by any images it uses that they
         don't have from this connection yet. (The friend accepts only images
         a sensor it already has names, so the sensor goes first.)"""
-        msg = self._sensor_message(friend, player, object_id, sensor)
+        sensor_hash, text = self._sensor_message(friend, player, object_id, sensor)
         key = f"{player_slug(player)}/{object_id}"
-        if link.have.get(key) == msg["digest"] and not force:
+        if link.have.get(key) == sensor_hash and not force:
             return  # the friend already has this copy, and its images
-        link.have[key] = msg["digest"]
-        link.queue(("sensor", player, object_id), msg)
+        link.have[key] = sensor_hash
+        link.queue(("sensor", player, object_id), text)
         for digest in art_hashes(sensor):
             if digest in self._local_art and digest not in link.sent_art:
+                image = self._local_art.get(digest)
+                if image is None:
+                    continue
                 link.sent_art.add(digest)
                 link.queue(("art", digest), {"type": "art", "hash": digest,
-                                             "data": base64.b64encode(self._local_art[digest]).decode()})
+                                             "data": base64.b64encode(image).decode()})
 
     def _send_all(self, link: _Link, friend: Friend) -> None:
         """Everything this side shares with the friend, except what they
@@ -603,14 +716,14 @@ class Friends:
             return
         digest = topic[len(ART_PREFIX):]
         if not payload:
-            self._local_art.pop(digest, None)
+            self._local_art.discard(digest)
             return
         if not valid_art(digest, payload):
             _LOG.debug("Ignoring artwork %s: not a valid image under %d KiB", topic, MAX_ART_BYTES // 1024)
             return
         if digest not in self._local_art and len(self._local_art) >= MAX_LOCAL_ART:
             return
-        self._local_art[digest] = payload
+        self._local_art.put(digest, payload)
         # Sensors that arrived before their image: send it now.
         for friend_id, link in self._links.items():
             friend = self._store.get_friend(friend_id)
@@ -704,7 +817,7 @@ class Friends:
                         attempt = 0
                         await self._run(friend_id, ws, reply)
                     elif isinstance(reply, dict) and reply.get("type") == "error":
-                        _LOG.info("%s's Server: %s", friend.label, reply.get("message"))
+                        _LOG.info("%s's Server: %s", friend.label, _clip(reply.get("message"), MAX_SHOWN))
                         await ws.receive()  # the close that follows
                     close_code = ws.close_code
             except asyncio.CancelledError:
@@ -933,14 +1046,15 @@ class Friends:
                 base + PAIR_PATH, json={"code": format_code(code), "version": __version__},
                 timeout=aiohttp.ClientTimeout(total=CONNECT_TIMEOUT),
             ) as resp:
-                data = await resp.json(content_type=None)
+                body = await _read_limited(resp, MAX_REPLY)
                 status = resp.status
+            data = json.loads(body) if body is not None else {"message": None}
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as err:
             raise FriendError(f"Couldn't reach your friend's Server at {base}: {err or type(err).__name__}.") from None
         if not isinstance(data, dict):
             data = {}
         if status != 200:
-            raise FriendError(str(data.get("message") or f"Your friend's Server answered {status}."))
+            raise FriendError(_clip(data.get("message"), MAX_SHOWN) or f"Your friend's Server answered {status}.")
         key = data.get("key")
         if not isinstance(key, str) or not key.startswith(FRIEND_KEY_PREFIX) or len(key) > 200:
             raise FriendError("Your friend's Server didn't answer as expected. Update both Servers.")

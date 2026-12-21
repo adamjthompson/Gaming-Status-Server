@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import signal
 import sys
 import time
@@ -26,14 +27,43 @@ CLEANUP_INTERVAL = 60 * 60
 
 _LOG = logging.getLogger("gss")
 
+# Invite codes in addresses (/pair/<code>, /friend/<code>) and the public
+# page's ?key=, hidden in the access log.
+_SECRET_IN_PATH = re.compile(r"((?:^|\s)/(?:pair|friend)/)[^\s?#\"]+")
+_SECRET_IN_QUERY = re.compile(r"([?&]key=)[^\s&#\"]+")
+
+
+class HideCodes(logging.Filter):
+    """Hides invite codes and page keys in access log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        hidden = _SECRET_IN_QUERY.sub(r"\1[hidden]", _SECRET_IN_PATH.sub(r"\1[hidden]", message))
+        if hidden != message:
+            record.msg = hidden
+            record.args = None
+        return True
+
+
+def configure_access_log(log_level: str) -> None:
+    """aiohttp's access log names every request: kept for debugging only,
+    with invite codes and page keys hidden."""
+    access = logging.getLogger("aiohttp.access")
+    access.setLevel(logging.INFO if log_level == "debug" else logging.WARNING)
+    if not any(isinstance(f, HideCodes) for f in access.filters):
+        access.addFilter(HideCodes())
+
 
 async def run() -> None:
     settings = await load_settings()
     logging.getLogger().setLevel(settings.log_level.upper())
-    # aiohttp's access log names every request; keep it for debugging only.
-    logging.getLogger("aiohttp.access").setLevel(
-        logging.INFO if settings.log_level == "debug" else logging.WARNING
-    )
+    configure_access_log(settings.log_level)
+    if settings.mode == "standalone" and not settings.admin_allowed_clients and not settings.admin_password:
+        _LOG.warning(
+            "The web UI on port %s has no password: anyone who can reach that port can manage your devices "
+            "and friends. Keep the port open only on this computer, as docker-compose.example.yml does, "
+            "or set ADMIN_PASSWORD.", settings.admin_port,
+        )
 
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(settings.data_dir / "server.db")
@@ -42,7 +72,7 @@ async def run() -> None:
 
     page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
     # Its own connection slots, separate from devices'.
-    friends = Friends(store)
+    friends = Friends(store, art_folder=settings.data_dir / "shared_art")
     link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends)
     public = web.AppRunner(create_public_app(
         store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
@@ -65,9 +95,13 @@ async def run() -> None:
 
     async def clean_up() -> None:
         while True:
-            removed = store.remove_old_revoked(time.time())
+            now = time.time()
+            removed = store.remove_old_revoked(now)
             if removed:
                 _LOG.info("Removed %d device(s) revoked more than 30 days ago", removed)
+            removed = store.remove_old_invites(now)
+            if removed:
+                _LOG.debug("Removed %d invite(s) used or expired more than 30 days ago", removed)
             await asyncio.sleep(CLEANUP_INTERVAL)
 
     cleanup = asyncio.create_task(clean_up())

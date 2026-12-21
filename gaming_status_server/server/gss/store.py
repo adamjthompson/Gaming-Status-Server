@@ -111,6 +111,8 @@ _ADDED_COLUMNS = (
 
 # Revoked devices stay listed this long, then are removed automatically.
 REVOKED_KEEP_SECONDS = 30 * 24 * 60 * 60
+# How long used or expired invites are kept before clean-up removes them.
+INVITE_KEEP_SECONDS = 30 * 24 * 3600
 
 # What one device may keep stored (retained) on the broker, which keeps it on
 # Home Assistant's disk. The Ubisoft icons are most of it: one small picture
@@ -248,6 +250,10 @@ class Store:
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
+        # With WAL, NORMAL still can't corrupt the database; a power cut can
+        # only lose the last moments of writes. FULL syncs the disk on every
+        # stored message, which stalls everything on an SD card.
+        self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)
         for table, column, definition in _ADDED_COLUMNS:
             columns = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -256,6 +262,11 @@ class Store:
         # Each friend's stored bytes, kept up to date as topics are recorded,
         # so checking a message against the limit doesn't sum every topic.
         self._friend_totals: dict[str, int] = {}
+        # Each device's stored (retained) messages: topic -> size, loaded the
+        # first time it's needed, so checking a message against the device's
+        # limit doesn't count and sum its rows.
+        self._retained: dict[str, dict[str, int]] = {}
+        self._retained_totals: dict[str, int] = {}
 
     def close(self) -> None:
         self._db.close()
@@ -468,10 +479,25 @@ class Store:
             removed = self._db.execute(
                 "DELETE FROM devices WHERE revoked_at IS NOT NULL AND revoked_at < ?", (cutoff,)
             ).rowcount
+            if removed:
+                self._retained.clear()
         except BaseException:
             self._db.execute("ROLLBACK")
             raise
         self._db.execute("COMMIT")
+        return removed
+
+    def remove_old_invites(self, now: float) -> int:
+        """Remove device and friend invites used or expired more than
+        INVITE_KEEP_SECONDS ago. Nothing reads them once they're done."""
+        cutoff = now - INVITE_KEEP_SECONDS
+        removed = 0
+        for table in ("invites", "friend_invites"):
+            removed += self._db.execute(
+                f"DELETE FROM {table} WHERE (used_at IS NOT NULL AND used_at < ?) "
+                "OR (used_at IS NULL AND expires_at < ?)",
+                (cutoff, cutoff),
+            ).rowcount
         return removed
 
     def revoke(self, device_id: str, now: float, remove_sensor: bool = False) -> bool:
@@ -517,6 +543,7 @@ class Store:
     def clear_done(self, device_id: str) -> None:
         self._db.execute("UPDATE devices SET clear_pending = 0 WHERE id = ?", (device_id,))
         self._db.execute("DELETE FROM retained WHERE device_id = ?", (device_id,))
+        self._retained.pop(device_id, None)
 
     def delete_device(self, device_id: str) -> bool:
         """Remove a revoked device from the list."""
@@ -525,6 +552,7 @@ class Store:
         ).rowcount > 0
         if deleted:
             self._db.execute("DELETE FROM retained WHERE device_id = ?", (device_id,))
+            self._retained.pop(device_id, None)
         return deleted
 
     # --- friends ---------------------------------------------------------
@@ -812,13 +840,18 @@ class Store:
 
         An empty payload removes the stored message, so it frees its space.
         """
+        sizes = self._retained_sizes(device_id)
         if size == 0:
-            self._db.execute("DELETE FROM retained WHERE device_id = ? AND topic = ?", (device_id, topic))
+            freed = sizes.pop(topic, None)
+            if freed is not None:
+                self._db.execute("DELETE FROM retained WHERE device_id = ? AND topic = ?", (device_id, topic))
+                self._retained_totals[device_id] -= freed
             return None
-        count, total = self._db.execute(
-            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM retained WHERE device_id = ? AND topic != ?",
-            (device_id, topic),
-        ).fetchone()
+        old = sizes.get(topic)
+        if old == size:
+            return None  # Same topic, same size: nothing to record.
+        count = len(sizes) - (old is not None)
+        total = self._retained_totals[device_id] - (old or 0)
         if count + 1 > MAX_RETAINED_TOPICS:
             return f"This device already keeps {count} stored messages, the most allowed."
         if total + size > MAX_RETAINED_BYTES:
@@ -828,14 +861,25 @@ class Store:
             "ON CONFLICT (device_id, topic) DO UPDATE SET size = excluded.size",
             (device_id, topic, size),
         )
+        sizes[topic] = size
+        self._retained_totals[device_id] = total + size
         return None
+
+    def _retained_sizes(self, device_id: str) -> dict[str, int]:
+        sizes = self._retained.get(device_id)
+        if sizes is None:
+            sizes = {
+                row["topic"]: row["size"]
+                for row in self._db.execute("SELECT topic, size FROM retained WHERE device_id = ?", (device_id,))
+            }
+            self._retained[device_id] = sizes
+            self._retained_totals[device_id] = sum(sizes.values())
+        return sizes
 
     def retained_usage(self, device_id: str) -> tuple[int, int]:
         """(stored messages, bytes) this device keeps on the broker."""
-        count, total = self._db.execute(
-            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM retained WHERE device_id = ?", (device_id,)
-        ).fetchone()
-        return count, total
+        sizes = self._retained_sizes(device_id)
+        return len(sizes), self._retained_totals[device_id]
 
     @staticmethod
     def _device(row: sqlite3.Row) -> Device:
