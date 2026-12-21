@@ -469,3 +469,27 @@ async def test_a_friend_can_store_only_so_much(pair, monkeypatch):
     _, changed = sensor("Sam", "sensor.master", "Halo Infinite")
     host.friends.local_message(master_topic, changed)
     await eventually(lambda: received.update(guest.topics()) or b"Halo Infinite" in received[master_out])
+
+
+async def test_sensor_size_limit_counts_utf8(pair, monkeypatch, caplog):
+    """A sensor is stored as UTF-8, as Gaming Status writes it, so accented
+    names don't grow; one that's still too large is logged, not stored."""
+    host, guest, host_fid, guest_fid = pair
+    master_topic, _ = sensor("Sam", "sensor.master", "Pokémon")
+    # As Gaming Status writes it: compact UTF-8.
+    master = json.dumps({"player": "Sam", "object_id": "sensor.master", "state": "Pokémon",
+                         "attributes": {"games": ["Pokémon Écarlate"] * 60}},
+                        separators=(",", ":"), ensure_ascii=False).encode()
+    monkeypatch.setattr(fr, "MAX_SENSOR_BYTES", len(master) + 20)
+    library_topic, library = sensor("Sam", "sensor.library_steam", "120", games=[{"name": "Halo " * 10}] * 40)
+    assert len(library) > fr.MAX_SENSOR_BYTES
+    host.friends.local_message(master_topic, master)
+    await _share_sam(host, guest, host_fid, guest_fid)
+    ref = guest.store.get_friend(guest_fid).ref
+    master_out = f"gaming_status_server/friends/{ref}/sam/sensor.master"
+    received: dict[str, bytes] = {}
+    await eventually(lambda: received.update(guest.topics()) or master_out in received)
+    assert "Pokémon Écarlate".encode() in received[master_out]
+    # Too large for the sending Server: not shared, and logged.
+    host.friends.local_message(library_topic, library)
+    assert "Not sharing gaming_status/share/sam/sensor.library_steam" in caplog.text

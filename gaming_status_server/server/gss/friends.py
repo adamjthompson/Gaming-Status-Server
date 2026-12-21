@@ -81,7 +81,11 @@ HELLO_TIMEOUT = 10
 CONNECT_TIMEOUT = 15
 # A game library can list thousands of games.
 MAX_MESSAGE = 8 * 1024 * 1024
-MAX_SENSOR_BYTES = 4 * 1024 * 1024
+# What's stored on the broker stays well under Mosquitto 2.1's default
+# packet limit (2,000,000 bytes): a larger publish disconnects the client
+# that sent it, dropping everything else in flight. Gaming Status keeps
+# shared sensors under 1,000,000 bytes and images under 512 KiB.
+MAX_SENSOR_BYTES = 1024 * 1024
 MAX_SENSORS_PER_PLAYER = 200
 MAX_STRING = 20_000
 MAX_LIST = 20_000
@@ -125,10 +129,10 @@ _DROP = object()
 
 # Images sent over a link: custom art and avatars, which have no public
 # source a friend's Gaming Status could download from instead.
-MAX_ART_BYTES = 2 * 1024 * 1024
+MAX_ART_BYTES = 512 * 1024
 # Images sent as bytes, per sensor; images with a public source can be many
 # more (a game library has up to four per game).
-MAX_ART_PER_SENSOR = 200
+MAX_ART_PER_SENSOR = 20
 MAX_ART_SOURCES = 10_000
 # What one friend can have stored on this side's broker, sensors and images.
 MAX_FRIEND_BYTES = 128 * 1024 * 1024
@@ -480,7 +484,7 @@ class Friends:
                            {"type": "drop_sensor", "player": player, "object_id": object_id})
             return
         if len(payload) > MAX_SENSOR_BYTES:
-            _LOG.warning("Not sharing %s: it's larger than %d MiB", topic, MAX_SENSOR_BYTES // (1024 * 1024))
+            _LOG.warning("Not sharing %s: it's larger than %d KiB", topic, MAX_SENSOR_BYTES // 1024)
             return
         try:
             data = json.loads(payload)
@@ -568,7 +572,7 @@ class Friends:
             self._local_art.pop(digest, None)
             return
         if not valid_art(digest, payload):
-            _LOG.debug("Ignoring artwork %s: not a valid image under %d MiB", topic, MAX_ART_BYTES // (1024 * 1024))
+            _LOG.debug("Ignoring artwork %s: not a valid image under %d KiB", topic, MAX_ART_BYTES // 1024)
             return
         if digest not in self._local_art and len(self._local_art) >= MAX_LOCAL_ART:
             return
@@ -761,8 +765,13 @@ class Friends:
             if is_library(object_id) and not friend.libraries:
                 return False
             topic = self._friend_topic(friend, player, object_id)
-            body = json.dumps({"player": player, "object_id": object_id, **data}, separators=(",", ":")).encode()
+            # UTF-8, as Gaming Status writes it, so a sensor that fit there
+            # fits here: escaping each accented letter would make it longer.
+            body = json.dumps({"player": player, "object_id": object_id, **data},
+                              separators=(",", ":"), ensure_ascii=False).encode()
             if len(body) > MAX_SENSOR_BYTES:
+                _LOG.warning("Not storing %s's %s from %s: it's larger than %d KiB",
+                             player, object_id, friend.label, MAX_SENSOR_BYTES // 1024)
                 return False
             prefix = self._friend_topic(friend, player, "")
             known = self._store.friend_topics(friend_id)

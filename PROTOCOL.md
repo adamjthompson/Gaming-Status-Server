@@ -238,7 +238,7 @@ Sharing players with friends (0.6.0) adds these, also retained:
 | `gaming_status/share/<slug>/<object_id>` | Gaming Status | One sensor of a shared player: `{"player": "Sam", "object_id": "sensor.master", "state": "…", "attributes": {…}, "last_changed": "…", "last_updated": "…"}`. `<slug>` is the player's name in lower case with other characters replaced by `_`. `object_id` is the entity ID with the player's `gaming_status_<slug>_` prefix removed, such as `sensor.master` or `sensor.library_steam`. Attributes are filtered the way Gaming Status filters its public page: no credentials, account IDs, or parental controls. An empty payload means the sensor is gone. |
 | `gaming_status_server/friends` | Server | `{"friends": [{"ref": "1a2b3c4d", "label": "Alex", "connected": true, "players": ["Sam"], "libraries": false}]}`: each friend, and the players of theirs being added to this Home Assistant. `ref` is a short ID that stays the same for as long as the two are friends. |
 | `gaming_status_server/friends/<ref>/<slug>/<object_id>` | Server | One sensor of a friend's player, in the same form as `gaming_status/share/…`. An empty payload means it's gone. |
-| `gaming_status/share_art/<sha256>` | Gaming Status | An image a shared sensor uses that has no public source, such as custom artwork or an avatar: the image file itself, at most 2 MiB, PNG, JPEG, GIF, or WebP. An empty payload means no shared sensor uses it anymore. |
+| `gaming_status/share_art/<sha256>` | Gaming Status | An image a shared sensor uses that has no public source, such as custom artwork or an avatar: the image file itself, at most 512 KiB, PNG, JPEG, GIF, or WebP. An empty payload means no shared sensor uses it anymore. |
 | `gaming_status_server/friend_art/<ref>/<sha256>` | Server | Such an image from a friend's player, checked to match its hash. |
 
 A shared sensor's message can include `art`: for each of its own artwork paths (`/local/gaming_status_cache/…` or `/local/gaming_status/…`, without `?v=`), either `{"source": "https://…"}`, the public address the image was downloaded from, or `{"hash": "<sha256>", "ext": "png"}`, for an image published at `gaming_status/share_art/<sha256>`. The receiving Gaming Status uses its own cached copy of the same game's artwork if it has one, downloads the source otherwise, and uses an image sent over the link last.
@@ -269,12 +269,12 @@ Each side sends `offer` and `accept` when the link opens and whenever its owner 
 
 Each side enforces its own choices and doesn't rely on the other to filter anything. The receiving side also checks everything it gets:
 - names and IDs must follow the patterns above;
-- at most 200 sensors for each player, 4 MiB for each sensor, and 8 MiB for each message;
+- at most 200 sensors for each player, 1 MiB for each sensor, and 8 MiB for each message. Gaming Status keeps a shared sensor under 1,000,000 bytes by shortening its longest lists, so it stays well under Mosquitto 2.1's default limit of 2,000,000 bytes for one message, which disconnects the client that sends more;
 - at most 128 MiB stored for each friend, sensors and images together. Past that, new sensors and images are refused, and sensors already held can still change if they don't grow past it;
 - a friend sending faster than 50 messages a second, or 1 MiB a second, is slowed down, not cut off;
 - addresses in attributes are kept only for game image services (Steam, Xbox, PlayStation, SteamGridDB, Epic Games, GOG, Ubisoft, Nintendo, and Discord's image servers) and for Gaming Status's own cached artwork paths (`/local/gaming_status_cache/…` and `/local/gaming_status/…`). Any other address is removed;
 - unless the owner turned on **Share gamertags** for that friend, gamertags, display names, and Discord pictures are removed before sending;
-- `art` maps keep only well-formed entries, with sources from the same game image services: up to 10,000 with a source (a game library names up to four images for each game), and up to 200 sent as bytes. An `art` message is accepted only for an image a received sensor names, and only if it's a PNG, JPEG, GIF, or WebP image of at most 2 MiB whose SHA-256 matches.
+- `art` maps keep only well-formed entries, with sources from the same game image services: up to 10,000 with a source (a game library names up to four images for each game), and up to 20 sent as bytes. An `art` message is accepted only for an image a received sensor names, and only if it's a PNG, JPEG, GIF, or WebP image of at most 512 KiB whose SHA-256 matches.
 
 ### Close codes
 

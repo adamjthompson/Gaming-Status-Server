@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2
+
+- **Friends can't knock the Server off the MQTT broker.** Mosquitto 2.1 disconnects a client that sends a message over 2,000,000 bytes, which also drops everything else that client was sending. The Server accepted shared sensors of up to 4 MiB and images of up to 2 MiB, from Gaming Status and from friends. It now stores at most 1 MiB for each sensor and 512 KiB for each image, with at most 20 images sent as files for each sensor. Gaming Status 2026.12.11 shortens larger sensors to fit. A friend's sensor that's still too large is logged and not stored.
+- A friend's sensor with accented letters or other non-English characters no longer grows when the Server stores it, so one that fit in Gaming Status also fits here.
+
 ## 0.6.1
 
 - **Clearer web UI.** It now has two sections, **Devices** and **Friends**, each with its own invite form and its own **Open invites** list.
