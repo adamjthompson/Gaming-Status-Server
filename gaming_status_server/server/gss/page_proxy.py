@@ -32,7 +32,6 @@ covers, and Home Assistant doesn't limit /local/ itself.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import logging
 import re
 import secrets
@@ -45,6 +44,8 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 from aiohttp import web
+
+from .ratelimit import bucket
 
 _LOG = logging.getLogger(__name__)
 
@@ -87,6 +88,12 @@ LONG_CACHE = 24 * 60 * 60
 VISITOR_WINDOW = 60
 VISITOR_MAX_REQUESTS = 120
 VISITOR_MAX_IMAGES = 1200
+# Requests for the page and its data that the cache can't answer go to Home
+# Assistant, which allows each address (and it sees only the Server's) 120 a
+# minute. Every visitor shares that, so each may cause only a few, and all of
+# them together stay under it: random ?key= values can't use it all up.
+VISITOR_MAX_MISSES = 30
+UPSTREAM_MAX_MISSES = 90
 # How often the web UI may check whether the page opens without a key.
 PROBE_INTERVAL = 60
 _NONCE_RE = re.compile(r"'nonce-([A-Za-z0-9_-]{16,})'")
@@ -159,15 +166,7 @@ class VisitorLimiter:
         self._hits: dict[str, tuple[float, int]] = {}
         self._pruned = 0.0
 
-    @staticmethod
-    def bucket(address: str) -> str:
-        try:
-            addr = ipaddress.ip_address(address)
-        except ValueError:
-            return address
-        if addr.version == 6 and addr.is_global:
-            return str(ipaddress.ip_network(f"{addr}/64", strict=False))
-        return address
+    bucket = staticmethod(bucket)
 
     def allow(self, address: str, now: float) -> bool:
         if len(self._hits) > 1000 and now - self._pruned > self.window:
@@ -196,6 +195,8 @@ class PageProxy:
         self.status = ProxyStatus()
         self.limiter = VisitorLimiter()
         self.image_limiter = VisitorLimiter(limit=VISITOR_MAX_IMAGES)
+        self.miss_limiter = VisitorLimiter(limit=VISITOR_MAX_MISSES)
+        self.upstream_limiter = VisitorLimiter(limit=UPSTREAM_MAX_MISSES)
         self._cache: OrderedDict[str, _Entry] = OrderedDict()
         self._cache_bytes = 0
         self._inflight: dict[str, asyncio.Future] = {}
@@ -249,8 +250,11 @@ class PageProxy:
 
     # -- requests ------------------------------------------------------------
 
-    async def get(self, path: str, query: dict[str, str]) -> _Entry:
-        """Home Assistant's answer for one of the page's addresses."""
+    async def get(self, path: str, query: dict[str, str], visitor: str | None = None,
+                  image: bool = False) -> _Entry:
+        """Home Assistant's answer for one of the page's addresses. Raises
+        _Busy if it isn't cached and the page's share of Home Assistant's
+        request limit (or this visitor's part of it) is used up."""
         qs = urlencode([(k, query[k]) for k in _QUERY_KEYS if k in query])
         key = f"{path}?{qs}"
         keep = cache_seconds(path, query)
@@ -262,6 +266,12 @@ class PageProxy:
             pending = self._inflight.get(key)
             if pending is not None:
                 return await asyncio.shield(pending)
+        if not image:
+            now = self.clock()
+            if visitor is not None and not self.miss_limiter.allow(visitor, now):
+                raise _Busy()
+            if not self.upstream_limiter.allow("home-assistant", now):
+                raise _Busy()
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         if keep:
             self._inflight[key] = future
@@ -320,7 +330,7 @@ class PageProxy:
         self._probed = now
         try:
             entry = await self.get(JSON_PATH, {})
-        except (_Unreachable, _TooLarge):
+        except (_Unreachable, _TooLarge, _Busy):
             return
         if entry.status in (200, 404):
             self.open_without_key = entry.status == 200
@@ -349,6 +359,10 @@ class _TooLarge(Exception):
     pass
 
 
+class _Busy(Exception):
+    pass
+
+
 class _Unreachable(Exception):
     pass
 
@@ -374,7 +388,13 @@ def add_routes(
             return web.Response(status=429, text="Too many requests", headers={"Retry-After": "60"})
         query = {k: request.query[k][:256] for k in _QUERY_KEYS if k in request.query}
         try:
-            entry = await proxy.get(path, query)
+            entry = await proxy.get(path, query, address_of(request), image)
+        except _Busy:
+            return web.Response(
+                status=503,
+                text="The page is busy. Try again in a minute.",
+                headers={"Cache-Control": "no-store", "Retry-After": "60"},
+            )
         except (_Unreachable, _TooLarge):
             return web.Response(
                 status=502,

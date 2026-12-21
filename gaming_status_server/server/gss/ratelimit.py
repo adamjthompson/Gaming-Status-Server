@@ -11,6 +11,7 @@ connections can't tie the Server up.
 
 from __future__ import annotations
 
+import ipaddress
 from collections import deque
 
 from aiohttp import web
@@ -18,6 +19,19 @@ from aiohttp import web
 PENDING_PER_ADDRESS = 8
 PENDING_OVERALL = 64
 BUSY_RETRY_AFTER = 10
+
+
+def bucket(address: str) -> str:
+    """What limits count by: the address, or for a public IPv6 address its
+    /64, which one home is usually given whole (so it can't count as
+    billions of addresses)."""
+    try:
+        addr = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if addr.version == 6 and addr.is_global:
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return address
 
 
 def busy_response() -> web.Response:
@@ -37,6 +51,7 @@ class PendingLimiter:
 
     def acquire(self, address: str) -> bool:
         """Take a slot; False if the address or the Server has none free."""
+        address = bucket(address)
         if self._total >= self.overall or self._by_address.get(address, 0) >= self.per_address:
             return False
         self._by_address[address] = self._by_address.get(address, 0) + 1
@@ -44,6 +59,7 @@ class PendingLimiter:
         return True
 
     def release(self, address: str) -> None:
+        address = bucket(address)
         count = self._by_address.get(address, 0)
         if count <= 1:
             self._by_address.pop(address, None)
@@ -67,6 +83,7 @@ class FailureLimiter:
     def retry_after(self, address: str, now: float) -> int:
         """Seconds until this address may try again; 0 if it may now."""
         self._prune(now)
+        address = bucket(address)
         waits = []
         mine = self._by_address.get(address)
         if mine and len(mine) >= self.per_address:
@@ -76,6 +93,7 @@ class FailureLimiter:
         return max(1, int(max(waits)) + 1) if waits else 0
 
     def record_failure(self, address: str, now: float) -> None:
+        address = bucket(address)
         self._by_address.setdefault(address, deque()).append(now)
         self._all.append(now)
 

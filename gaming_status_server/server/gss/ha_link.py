@@ -281,3 +281,4 @@ class HomeAssistantLink:
             except BaseException:
                 friends.requeue(items[i:])
                 raise
+            friends.published(topic, payload)

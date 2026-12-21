@@ -64,7 +64,9 @@ from .throttle import Throttle
 
 _LOG = logging.getLogger(__name__)
 
-FRIEND_PROTOCOL = 1
+# 2: the link key goes in the Authorization header, checked before the
+# connection is accepted, instead of in the hello (0.6.4).
+FRIEND_PROTOCOL = 2
 WS_PATH = "/api/v1/friend"
 PAIR_PATH = "/api/v1/friend/pair"
 LEAVE_PATH = "/api/v1/friend/leave"
@@ -81,6 +83,10 @@ HELLO_TIMEOUT = 10
 CONNECT_TIMEOUT = 15
 # A game library can list thousands of games.
 MAX_MESSAGE = 8 * 1024 * 1024
+# Before the key is known: the hello, and refusals. A connection without a
+# valid key gets this limit and no compression, so it can't make the Server
+# hold (or parse) megabytes for someone who isn't a friend.
+MAX_HELLO = 4096
 # What's stored on the broker stays well under Mosquitto 2.1's default
 # packet limit (2,000,000 bytes): a larger publish disconnects the client
 # that sent it, dropping everything else in flight. Gaming Status keeps
@@ -124,7 +130,12 @@ _LOCAL_ART_RE = re.compile(r"^/local/gaming_status(_cache)?/[A-Za-z0-9._-]+(\?v=
 _OBJECT_RE = re.compile(r"^(sensor|binary_sensor)\.[a-z0-9_]{1,100}$")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _GAMERTAG_RE = re.compile(r"(gamertag|display_name|persona)", re.IGNORECASE)
-_DISCORD_AVATAR = "https://cdn.discordapp.com/avatars/"
+# Discord avatar addresses carry the account's ID (and a server avatar the
+# server's): the same addresses Gaming Status's public page hides.
+_DISCORD_AVATAR_RE = re.compile(
+    r"^https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:avatars/\d+|guilds/\d+/users/\d+/avatars)/",
+    re.IGNORECASE,
+)
 _DROP = object()
 
 # Images sent over a link: custom art and avatars, which have no public
@@ -136,6 +147,10 @@ MAX_ART_PER_SENSOR = 20
 MAX_ART_SOURCES = 10_000
 # What one friend can have stored on this side's broker, sensors and images.
 MAX_FRIEND_BYTES = 128 * 1024 * 1024
+# Images stored for one friend, and image hashes one connection waits for:
+# tiny images would otherwise let the count grow far past what's useful.
+MAX_FRIEND_ART = 5_000
+MAX_EXPECTED_ART = 20_000
 MAX_HAVE = 10_000
 _HAVE_KEY_RE = re.compile(r"^[a-z0-9_]{1,80}/(sensor|binary_sensor)\.[a-z0-9_]{1,100}$")
 MAX_LOCAL_ART = 2_000
@@ -315,9 +330,9 @@ def strip_gamertags(value: Any) -> Any:
     Discord account's ID), for a friend who doesn't get gamertags."""
     if isinstance(value, dict):
         return {k: strip_gamertags(v) for k, v in value.items() if not _GAMERTAG_RE.search(str(k))
-                and not (isinstance(v, str) and v.startswith(_DISCORD_AVATAR))}
+                and not (isinstance(v, str) and _DISCORD_AVATAR_RE.match(v))}
     if isinstance(value, list):
-        return [strip_gamertags(v) for v in value if not (isinstance(v, str) and v.startswith(_DISCORD_AVATAR))]
+        return [strip_gamertags(v) for v in value if not (isinstance(v, str) and _DISCORD_AVATAR_RE.match(v))]
     return value
 
 
@@ -363,7 +378,8 @@ class _Link:
         # Images sent to the friend on this connection, and images the
         # friend's sensors use that this side will accept.
         self.sent_art: set[str] = set()
-        self.expected_art: set[str] = set()
+        # Ordered (a dict), so the oldest are dropped first past the limit.
+        self.expected_art: dict[str, None] = {}
         # What the friend already holds (from their accept), by
         # "<player slug>/<object_id>": unchanged sensors aren't sent again.
         self.have: dict[str, str] = {}
@@ -412,9 +428,12 @@ class Friends:
     # --- lifecycle --------------------------------------------------------
 
     def start(self) -> None:
+        # Clears not yet published before the last stop.
+        for topic in self._store.pending_friend_clears():
+            self._outbox.setdefault(topic, b"")
         # Topics left by friends removed while Home Assistant wasn't reachable.
         for friend_id, topic in self._store.orphan_friend_topics():
-            self._outbox[topic] = b""
+            self._queue(topic, b"")
             self._store.record_friend_topic(friend_id, topic, False)
         for friend in self._store.friends():
             self._maybe_dial(friend)
@@ -430,6 +449,21 @@ class Friends:
 
     def connected(self, friend_id: str) -> bool:
         return friend_id in self._links
+
+    def _queue(self, topic: str, payload: bytes) -> None:
+        """Queue a retained message for the broker. A clear is also stored,
+        until it's published (published()), so it survives a restart; a
+        newer message for the topic replaces a stored clear."""
+        self._outbox[topic] = payload
+        if payload:
+            self._store.friend_clear_done(topic)
+        else:
+            self._store.queue_friend_clear(topic)
+
+    def published(self, topic: str, payload: bytes) -> None:
+        """The Home Assistant link published this."""
+        if not payload and self._outbox.get(topic) is None:
+            self._store.friend_clear_done(topic)
 
     def take_outbox(self) -> list[tuple[str, bytes]]:
         items = list(self._outbox.items())
@@ -596,21 +630,29 @@ class Friends:
         if not self.pending.acquire(address):
             return busy_response()
         try:
-            ws = web.WebSocketResponse(heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE, compress=True)
+            auth = request.headers.get("Authorization", "")
+            key = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else None
+            friend = self._store.authenticate_friend(key) if key else None
+            if friend is not None and friend.ended:
+                friend = None  # they left: the key is no longer good
+            # Large messages and compression only once the key checks out.
+            trusted = friend is not None and not friend.paused
+            ws = web.WebSocketResponse(heartbeat=HEARTBEAT, compress=trusted,
+                                       max_msg_size=MAX_MESSAGE if trusted else MAX_HELLO)
             await ws.prepare(request)
             try:
                 raw = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
-                hello = json.loads(raw.data) if raw.type == WSMsgType.TEXT else None
+                hello = (json.loads(raw.data) if raw.type == WSMsgType.TEXT and len(raw.data) <= MAX_HELLO
+                         else None)
             except (asyncio.TimeoutError, ValueError):
                 hello = None
             if not isinstance(hello, dict) or hello.get("type") != "hello":
                 await ws.close(code=CLOSE_PROTOCOL, message=b"no hello")
                 return ws
-            if hello.get("protocol") != FRIEND_PROTOCOL:
+            if hello.get("protocol") != FRIEND_PROTOCOL or key is None:
                 await self._refuse(ws, "unsupported_protocol",
                                    "Your friend's Gaming Status Server is a different version. Update both.", CLOSE_PROTOCOL)
                 return ws
-            friend = self._store.authenticate_friend(hello.get("key"))
             if friend is None:
                 await self._refuse(ws, "unauthorized", "You're no longer friends on this Server.", CLOSE_UNAUTHORIZED)
                 return ws
@@ -653,9 +695,9 @@ class Friends:
                 async with self._session().ws_connect(
                     _ws_url(friend.remote_url), heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE, compress=15,
                     timeout=aiohttp.ClientWSTimeout(ws_close=10), autoping=True,
+                    headers={"Authorization": f"Bearer {key}"},
                 ) as ws:
-                    await ws.send_json({"type": "hello", "protocol": FRIEND_PROTOCOL, "key": key,
-                                        "version": __version__})
+                    await ws.send_json({"type": "hello", "protocol": FRIEND_PROTOCOL, "version": __version__})
                     raw = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
                     reply = json.loads(raw.data) if raw.type == WSMsgType.TEXT else {}
                     if isinstance(reply, dict) and reply.get("type") == "welcome":
@@ -683,10 +725,20 @@ class Friends:
     async def _run(self, friend_id: str, ws: Any, hello: dict) -> None:
         link = _Link(friend_id, ws)
         old = self._links.get(friend_id)
+        # Registered before the old connection is closed (which can take up
+        # to ws_close seconds): a pause or removal meanwhile finds this one.
+        self._links[friend_id] = link
         if old is not None:
             old.end_reason = "replaced"
             await old.ws.close(code=CLOSE_REPLACED, message=b"replaced by a newer connection")
-        self._links[friend_id] = link
+        current = self._store.get_friend(friend_id)
+        if current is None or current.paused or current.ended or self._links.get(friend_id) is not link:
+            # Paused, removed, or replaced again while the old one closed.
+            if self._links.get(friend_id) is link:
+                self._links.pop(friend_id, None)
+            await ws.close(code=CLOSE_PAUSED if current is not None and current.paused else CLOSE_REMOVED,
+                           message=b"ended")
+            return
         now = self._clock()
         self._store.friend_seen(friend_id, now)
         self._store.friend_reported(friend_id, their_version=hello.get("version"))
@@ -774,16 +826,20 @@ class Friends:
                              player, object_id, friend.label, MAX_SENSOR_BYTES // 1024)
                 return False
             prefix = self._friend_topic(friend, player, "")
-            known = self._store.friend_topics(friend_id)
-            if topic not in known and sum(t.startswith(prefix) for t in known) >= MAX_SENSORS_PER_PLAYER:
+            if (not self._store.has_friend_topic(friend_id, topic)
+                    and self._store.count_friend_topics(friend_id, prefix) >= MAX_SENSORS_PER_PLAYER):
                 return False
             if not self._room(friend_id, link, topic, len(body)):
                 return False
             declared = msg.get("digest")
             digest = declared if isinstance(declared, str) and _HASH_RE.match(declared) else sensor_digest(data)
-            self._outbox[topic] = body
+            self._queue(topic, body)
             self._store.record_friend_topic(friend_id, topic, True, digest, len(body))
-            link.expected_art |= art_hashes(data)
+            for digest in art_hashes(data):
+                link.expected_art.pop(digest, None)
+                link.expected_art[digest] = None
+            while len(link.expected_art) > MAX_EXPECTED_ART:
+                del link.expected_art[next(iter(link.expected_art))]
             self.on_change()
         elif kind == "art":
             # Only images a sensor this side accepted uses, checked to be
@@ -798,9 +854,13 @@ class Friends:
             if not valid_art(digest, data_bytes):
                 return False
             topic = f"{FRIEND_ART_PREFIX}{friend.ref}/{digest}"
+            if (not self._store.has_friend_topic(friend_id, topic)
+                    and self._store.count_friend_topics(friend_id, f"{FRIEND_ART_PREFIX}{friend.ref}/")
+                    >= MAX_FRIEND_ART):
+                return False
             if not self._room(friend_id, link, topic, len(data_bytes)):
                 return False
-            self._outbox[topic] = data_bytes
+            self._queue(topic, data_bytes)
             self._store.record_friend_topic(friend_id, topic, True, None, len(data_bytes))
             self.on_change()
         elif kind == "drop_sensor":
@@ -832,10 +892,9 @@ class Friends:
         return f"{FRIENDS_PREFIX}{friend.ref}/{player_slug(player)}/{object_id}"
 
     def _clear(self, friend_id: str, topics: list[str]) -> None:
-        known = set(self._store.friend_topics(friend_id))
         for topic in topics:
-            if topic in known:
-                self._outbox[topic] = b""
+            if self._store.has_friend_topic(friend_id, topic):
+                self._queue(topic, b"")
                 self._store.record_friend_topic(friend_id, topic, False)
         self.on_change()
 
@@ -964,6 +1023,6 @@ class Friends:
         if task:
             task.cancel()
         for topic in self._store.friend_topics(friend_id):
-            self._outbox[topic] = b""
+            self._queue(topic, b"")
         self._store.delete_friend(friend_id)
         self.on_change()

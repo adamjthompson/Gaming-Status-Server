@@ -414,3 +414,13 @@ async def test_check_survives_home_assistant_being_down(aiohttp_client, tmp_path
     assert body["public_page"]["open_without_key"] is None
     assert body["public_page"]["error"].startswith("Couldn't reach Home Assistant")
     await proxy.close()
+
+
+async def test_random_keys_cant_use_up_home_assistants_limit(client, ha):
+    statuses = []
+    for i in range(40):
+        resp = await client.get(f"/api/gaming_status/public.json?key=random{i}")
+        statuses.append(resp.status)
+    assert statuses.count(503) == 10        # this visitor's 30 misses a minute
+    assert len(ha.hits) == 30
+

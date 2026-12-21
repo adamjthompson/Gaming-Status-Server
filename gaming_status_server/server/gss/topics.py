@@ -8,10 +8,11 @@ uses over MQTT today:
   homeassistant/update/gsa_<profile>/...   the update entity (config, state, install)
   gaming_status_agent/<profile>/...        the Ubisoft library and icons
 
-Home Assistant discovery configs are checked too, so a device can't create
-an entity that reads or commands another device's topics, or claim another
-device's IDs. A device can't put links or pictures into what Home Assistant
-shows, and each kind of message has a size limit.
+Home Assistant discovery configs are checked too: a device has exactly two
+(its sensor and its update entity), each may only use the exact topics and
+template the Agent uses, and it can't claim another device's IDs. A device
+can't put links or pictures into what Home Assistant shows, and each kind of
+message has a size limit.
 """
 
 from __future__ import annotations
@@ -41,6 +42,10 @@ _UPDATE_STATE_KEYS = {"installed_version", "latest_version", "title", "release_s
 # Discovery keys that name a topic: the full forms end in "_topic", their
 # abbreviations end in "_t", and availability entries use "topic" or "t".
 _TOPIC_KEY = re.compile(r"(^|_)(topic|t)$")
+# Discovery keys holding a template, which Home Assistant renders.
+_TEMPLATE_KEY = re.compile(r"(_template|_tpl)$")
+# The only template the Agents send: the sensor's state is the game's title.
+AGENT_VALUE_TEMPLATE = "{{ value_json['Game Title'] }}"
 
 
 def sanitize_profile(name: object) -> str:
@@ -63,6 +68,25 @@ def discovery_config_topics(profile: str) -> tuple[str, ...]:
         f"homeassistant/sensor/gsa_{profile}/config",
         f"homeassistant/update/gsa_{profile}/config",
     )
+
+
+def _allowed_config_topics(profile: str, platform: str) -> dict[str, str]:
+    """The topic keys a discovery config may set, and the one topic each may
+    name: exactly what the Agent uses, so an entity can only ever read this
+    device's own checked state, never a topic whose payload isn't checked."""
+    if platform == "update":
+        state = f"homeassistant/update/gsa_{profile}/state"
+        install = f"homeassistant/update/gsa_{profile}/install"
+        return {"state_topic": state, "stat_t": state, "command_topic": install, "cmd_t": install}
+    state = f"homeassistant/sensor/gsa_{profile}/state"
+    return {"state_topic": state, "stat_t": state,
+            "json_attributes_topic": state, "json_attr_t": state}
+
+
+def _is_discovery_config(topic: str) -> bool:
+    """A topic Home Assistant reads as a discovery config, including the
+    homeassistant/<component>/<node_id>/<object_id>/config form."""
+    return topic.startswith("homeassistant/") and topic.endswith("/config")
 
 
 def topic_allowed(profile: str, topic: object) -> bool:
@@ -94,6 +118,10 @@ def check_publish(profile: str, topic: object, payload: bytes) -> str | None:
     limit = max_payload(profile, topic)
     if len(payload) > limit:
         return f"That message is too large for {topic} (at most {limit // 1024} KiB)."
+    if _is_discovery_config(topic) and topic not in discovery_config_topics(profile):
+        # Home Assistant would read homeassistant/update/gsa_<p>/x/config as
+        # a second, unchecked entity (node gsa_<p>, object x).
+        return "A device may only publish its own sensor's and update entity's discovery configs."
     if not payload:
         return None  # removing an entity or a stored message is always allowed
     if topic in discovery_config_topics(profile):
@@ -152,7 +180,11 @@ def _check_discovery(profile: str, topic: str, payload: bytes) -> str | None:
     if base is not None and not (isinstance(base, str) and topic_allowed(profile, base.rstrip("/") + "/x")):
         return "The discovery config's base topic (~) is outside this device's topics."
 
-    problem = _check_topics(profile, config, base)
+    platform = "update" if topic.startswith("homeassistant/update/") else "sensor"
+    problem = _check_topics(_allowed_config_topics(profile, platform), config, base)
+    if problem:
+        return problem
+    problem = _check_templates(config)
     if problem:
         return problem
     if _has_link_key(config):
@@ -160,7 +192,6 @@ def _check_discovery(profile: str, topic: str, payload: bytes) -> str | None:
 
     # Exactly the IDs the Agent uses. Anything looser lets one device claim
     # another's: "steam" could take sensor.gsa_steam_deck.
-    platform = "update" if topic.startswith("homeassistant/update/") else "sensor"
     own_unique_id = f"gsa_{profile}_update" if platform == "update" else f"gsa_{profile}"
     unique_id = config.get("unique_id", config.get("uniq_id"))
     if unique_id is not None and str(unique_id) != own_unique_id:
@@ -195,21 +226,43 @@ def _has_link_key(node: object) -> bool:
     return False
 
 
-def _check_topics(profile: str, node: object, base: str | None) -> str | None:
+def _check_topics(allowed: dict[str, str], node: object, base: str | None, top: bool = True) -> str | None:
+    """Every topic key must be one of allowed, set (at the top level) to
+    exactly its topic. Topic keys elsewhere, such as availability entries,
+    aren't allowed: the Agent doesn't use them."""
     if isinstance(node, dict):
         for key, value in node.items():
             if isinstance(key, str) and _TOPIC_KEY.search(key):
-                if not isinstance(value, str):
-                    return f"The discovery config's {key} must be a string."
-                if not topic_allowed(profile, _expand(value, base)):
-                    return f"The discovery config's {key} is outside this device's topics."
+                if not top or key not in allowed:
+                    return f"The discovery config can't set {key}."
+                if not isinstance(value, str) or _expand(value, base) != allowed[key]:
+                    return f"The discovery config's {key} must be {allowed[key]}."
             elif isinstance(value, (dict, list)):
-                problem = _check_topics(profile, value, base)
+                problem = _check_topics(allowed, value, base, False)
                 if problem:
                     return problem
     elif isinstance(node, list):
         for item in node:
-            problem = _check_topics(profile, item, base)
+            problem = _check_topics(allowed, item, base, False)
+            if problem:
+                return problem
+    return None
+
+
+def _check_templates(node: object) -> str | None:
+    """Home Assistant renders templates, so only the Agent's own is allowed."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(key, str) and _TEMPLATE_KEY.search(key):
+                if key not in ("value_template", "val_tpl") or value != AGENT_VALUE_TEMPLATE:
+                    return f"The discovery config can't set {key} to that."
+            elif isinstance(value, (dict, list)):
+                problem = _check_templates(value)
+                if problem:
+                    return problem
+    elif isinstance(node, list):
+        for item in node:
+            problem = _check_templates(item)
             if problem:
                 return problem
     return None

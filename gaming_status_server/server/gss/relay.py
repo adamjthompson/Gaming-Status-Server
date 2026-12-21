@@ -33,6 +33,10 @@ _LOG = logging.getLogger(__name__)
 HEARTBEAT = 30
 HELLO_TIMEOUT = 10
 MAX_MESSAGE = 1024 * 1024
+# The hello: a token, the protocol, and a will of at most a state message
+# (64 KiB, sent as base64 or text). Larger is refused before it's parsed, so
+# a connection that isn't a device can't make the Server parse a megabyte.
+MAX_HELLO = 160 * 1024
 MAX_SUBSCRIPTIONS = 16
 SEEN_INTERVAL = 60
 
@@ -156,9 +160,23 @@ class Relay:
         return ws, device, hello, will
 
     async def _run(self, ws: web.WebSocketResponse, device: Device, hello: dict, will: Will | None) -> web.WebSocketResponse:
-        await self._replace_existing(device.id)
         session = Session(device, ws)
+        # Registered before the old connection is closed (which can take a
+        # while): a revoke or pause meanwhile finds this one.
+        old = self._sessions.get(device.id)
         self._sessions[device.id] = session
+        if old is not None:
+            old.end_reason = "replaced"
+            await old.ws.close(code=CLOSE_REPLACED, message=b"replaced by a newer connection")
+        current = self._store.get_device(device.id)
+        if current is None or current.revoked or current.paused or self._sessions.get(device.id) is not session:
+            # Revoked, paused, or replaced again while the old one closed.
+            if self._sessions.get(device.id) is session:
+                del self._sessions[device.id]
+            await ws.close(code=CLOSE_PAUSED if current is not None and current.paused and not current.revoked
+                           else CLOSE_REVOKED if current is None or current.revoked else CLOSE_REPLACED,
+                           message=b"ended")
+            return ws
         broker: BrokerSession | None = None
         reader: asyncio.Task | None = None
         try:
@@ -254,6 +272,8 @@ class Relay:
             return None
         if raw.type != WSMsgType.TEXT:
             raise ProtocolError("bad_request", "Send JSON text messages.")
+        if len(raw.data) > MAX_HELLO:
+            raise ProtocolError("bad_request", "The hello is too large.")
         try:
             msg = json.loads(raw.data)
         except ValueError:
@@ -273,6 +293,11 @@ class Relay:
         if not isinstance(will, dict):
             raise ProtocolError("bad_request", "will must be an object.")
         topic = will.get("topic")
+        if topic != f"homeassistant/sensor/gsa_{device.profile}/state":
+            # The Agent's will marks its sensor Offline. Any other topic would
+            # be stored on the broker without counting toward the device's
+            # storage limit or being cleared when it's revoked.
+            raise ProtocolError("forbidden", "The will may only set this device's sensor state.")
         payload = _decode_payload(will)
         problem = check_publish(device.profile, topic, payload)
         if problem:
@@ -330,12 +355,6 @@ class Relay:
             # (and republish its state) once the broker is back.
             _LOG.warning("MQTT connection lost: %s", err)
             await ws.close(code=CLOSE_BROKER_UNAVAILABLE, message=b"broker unavailable")
-
-    async def _replace_existing(self, device_id: str) -> None:
-        old = self._sessions.pop(device_id, None)
-        if old is not None:
-            old.end_reason = "replaced"
-            await old.ws.close(code=CLOSE_REPLACED, message=b"replaced by a newer connection")
 
     async def disconnect(self, device_id: str, reason: str, code: int) -> None:
         session = self._sessions.get(device_id)

@@ -20,6 +20,7 @@ The admin UI is never served here.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import ipaddress
 import time
@@ -30,7 +31,7 @@ from aiohttp import web
 
 from . import PROTOCOL_VERSION
 from . import page_proxy
-from .ratelimit import FailureLimiter, busy_response
+from .ratelimit import FailureLimiter, PendingLimiter, busy_response
 from .relay import Relay
 from .store import PairingError, Store, device_profile
 
@@ -120,6 +121,24 @@ async def _headers(request: web.Request, handler):
     return response
 
 
+# How long a request body may take to arrive: a body trickled in slowly
+# would otherwise hold a pairing slot indefinitely.
+BODY_TIMEOUT = 10
+
+
+async def _read_json(request: web.Request) -> object:
+    """The request's JSON body, None if it isn't JSON. Raises
+    asyncio.TimeoutError if it doesn't arrive in time."""
+    try:
+        return await asyncio.wait_for(request.json(), BODY_TIMEOUT)
+    except ValueError:
+        return None
+
+
+def _too_slow() -> web.Response:
+    return web.json_response({"error": "timeout", "message": "The request took too long to arrive."}, status=408)
+
+
 def create_public_app(
     store: Store,
     relay: Relay,
@@ -130,8 +149,16 @@ def create_public_app(
     page: page_proxy.PageProxy | None = None,
     on_paired: Callable[[], None] | None = None,
     friends: "Friends | None" = None,
+    pair_pending: PendingLimiter | None = None,
 ) -> web.Application:
+    # Each kind of wrong code has its own budget, so filling one (for example
+    # with made-up friend codes) doesn't lock out device pairing.
     limiter = limiter or FailureLimiter()
+    friend_limiter = FailureLimiter()
+    leave_limiter = FailureLimiter()
+    # Pairing and leave requests have their own slots, so they can't use up
+    # the ones devices and friends reconnect with (and the other way round).
+    pair_pending = pair_pending or PendingLimiter()
     app = web.Application(client_max_size=64 * 1024, middlewares=[_headers])
 
     async def index(request: web.Request) -> web.Response:
@@ -156,12 +183,14 @@ def create_public_app(
 
     async def pair(request: web.Request) -> web.Response:
         address = client_address(request, proxy_header)
-        if not relay.pending.acquire(address):
+        if not pair_pending.acquire(address):
             return busy_response()
         try:
             return await _pair(request, address)
+        except asyncio.TimeoutError:
+            return _too_slow()
         finally:
-            relay.pending.release(address)
+            pair_pending.release(address)
 
     async def _pair(request: web.Request, address: str) -> web.Response:
         now = clock()
@@ -174,9 +203,8 @@ def create_public_app(
             )
         if request.content_type != "application/json":
             return web.json_response({"error": "bad_request", "message": "Send JSON."}, status=415)
-        try:
-            body = await request.json()
-        except ValueError:
+        body = await _read_json(request)
+        if body is None:
             return web.json_response({"error": "bad_request", "message": "That isn't valid JSON."}, status=400)
         if not isinstance(body, dict):
             return web.json_response({"error": "bad_request", "message": "Send a JSON object."}, status=400)
@@ -224,11 +252,11 @@ def create_public_app(
 
         async def friend_pair(request: web.Request) -> web.Response:
             address = client_address(request, proxy_header)
-            if not friends.pending.acquire(address):
+            if not pair_pending.acquire(address):
                 return busy_response()
             try:
                 now = clock()
-                wait = limiter.retry_after(address, now)
+                wait = friend_limiter.retry_after(address, now)
                 if wait:
                     return web.json_response(
                         {"error": "too_many_attempts", "message": "Too many wrong codes. Try again later."},
@@ -237,22 +265,22 @@ def create_public_app(
                 if request.content_type != "application/json":
                     return web.json_response({"error": "bad_request", "message": "Send JSON."}, status=415)
                 try:
-                    body = await request.json()
-                except ValueError:
-                    body = None
+                    body = await _read_json(request)
+                except asyncio.TimeoutError:
+                    return _too_slow()
                 if not isinstance(body, dict):
                     return web.json_response({"error": "bad_request", "message": "Send a JSON object."}, status=400)
                 try:
                     friend, key = store.redeem_friend_invite(body.get("code"), now)
                 except PairingError as err:
-                    limiter.record_failure(address, now)
+                    friend_limiter.record_failure(address, now)
                     return web.json_response(
                         {"error": err.code, "message": "That friend invite isn't valid. Invites work once and "
                          "expire; ask your friend for a new one."}, status=err.status)
                 friends.on_change()
                 return web.json_response({"protocol": 1, "key": key, "websocket": "/api/v1/friend"})
             finally:
-                friends.pending.release(address)
+                pair_pending.release(address)
 
         async def friend_ws(request: web.Request) -> web.StreamResponse:
             return await friends.handle(request, client_address(request, proxy_header))
@@ -265,21 +293,27 @@ def create_public_app(
             # A friend's Server (the one that used this Server's invite)
             # removed this Server while their link was down.
             address = client_address(request, proxy_header)
-            now = clock()
-            wait = limiter.retry_after(address, now)
-            if wait:
-                return web.json_response({"error": "too_many_attempts"}, status=429, headers={"Retry-After": str(wait)})
+            if not pair_pending.acquire(address):
+                return busy_response()
             try:
-                body = await request.json()
-            except ValueError:
-                body = None
-            friend = store.authenticate_friend(body.get("key") if isinstance(body, dict) else None)
-            if friend is None:
-                limiter.record_failure(address, now)
-                return web.json_response({"error": "unknown_friend"}, status=404)
-            if not friend.ended:
-                await friends.left(friend.id)
-            return web.json_response({"ok": True})
+                now = clock()
+                wait = leave_limiter.retry_after(address, now)
+                if wait:
+                    return web.json_response({"error": "too_many_attempts"}, status=429,
+                                             headers={"Retry-After": str(wait)})
+                try:
+                    body = await _read_json(request)
+                except asyncio.TimeoutError:
+                    return _too_slow()
+                friend = store.authenticate_friend(body.get("key") if isinstance(body, dict) else None)
+                if friend is None:
+                    leave_limiter.record_failure(address, now)
+                    return web.json_response({"error": "unknown_friend"}, status=404)
+                if not friend.ended:
+                    await friends.left(friend.id)
+                return web.json_response({"ok": True})
+            finally:
+                pair_pending.release(address)
 
         app.router.add_post("/api/v1/friend/leave", friend_leave)
     if page is not None:

@@ -62,15 +62,23 @@ async def test_paired_device_holds_no_slot(limited, store, clock):
     await ws.close()
 
 
-async def test_pairing_is_capped_too(limited, store, clock):
-    client, relay = limited
+async def test_pairing_is_capped_too(aiohttp_client, store, broker, clock):
+    """Pairing has its own slots: full device connection slots don't block
+    it (0.6.4), and full pairing slots don't block device connections."""
+    relay = Relay(store, broker, clock=clock, pending=PendingLimiter(per_address=2, overall=10))
+    pairing = PendingLimiter(per_address=2, overall=10)
+    client = await aiohttp_client(create_public_app(store, relay, lambda: False, FailureLimiter(), clock,
+                                                    pair_pending=pairing))
     assert relay.pending.acquire("127.0.0.1") and relay.pending.acquire("127.0.0.1")
     resp = await client.post("/api/v1/pair", json={"code": "ABCD-1234", "device": {"profile": "bob"}})
-    assert resp.status == 503 and (await resp.json())["error"] == "busy"
-    relay.pending.release("127.0.0.1")
-    resp = await client.post("/api/v1/pair", json={"code": "ABCD-1234", "device": {"profile": "bob"}})
     assert resp.status == 400                          # a normal wrong-code answer
-    assert relay.pending.total == 1                    # the request released its slot
+    relay.pending.release("127.0.0.1")
+    relay.pending.release("127.0.0.1")
+    assert pairing.acquire("127.0.0.1") and pairing.acquire("127.0.0.1")
+    resp = await client.post("/api/v1/pair", json={"code": "ABCD-1234", "device": {"profile": "bob"}})
+    assert resp.status == 503 and (await resp.json())["error"] == "busy"
+    assert pairing.total == 2                          # a refused request holds no slot
+    assert relay.pending.total == 0
 
 
 def request(peer, **headers):

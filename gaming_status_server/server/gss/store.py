@@ -87,6 +87,11 @@ CREATE TABLE IF NOT EXISTS friend_topics (
     size        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (friend_id, topic)
 );
+-- Friends' topics waiting to be cleared on the broker, kept until they are,
+-- so a restart or broker outage can't leave a removed friend's players.
+CREATE TABLE IF NOT EXISTS friend_clears (
+    topic       TEXT PRIMARY KEY
+);
 """
 
 # Columns added after 0.1: (table, column, definition).
@@ -248,6 +253,9 @@ class Store:
             columns = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
             if column not in columns:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        # Each friend's stored bytes, kept up to date as topics are recorded,
+        # so checking a message against the limit doesn't sum every topic.
+        self._friend_totals: dict[str, int] = {}
 
     def close(self) -> None:
         self._db.close()
@@ -689,6 +697,7 @@ class Store:
 
     def delete_friend(self, friend_id: str) -> bool:
         """Forget a friend. Their topics are cleared first (friend_topics)."""
+        self._friend_totals.pop(friend_id, None)
         self._db.execute("DELETE FROM friend_topics WHERE friend_id = ?", (friend_id,))
         return self._db.execute("DELETE FROM friends WHERE id = ?", (friend_id,)).rowcount > 0
 
@@ -698,6 +707,9 @@ class Store:
         removing the friend can clear everything that's left. digest names
         what a sensor holds, so a reconnect doesn't send it again; size
         counts toward the friend's storage limit."""
+        old = self._friend_topic_size(friend_id, topic)
+        if friend_id in self._friend_totals:
+            self._friend_totals[friend_id] += (size if present else 0) - (old or 0)
         if present:
             self._db.execute(
                 "INSERT OR REPLACE INTO friend_topics (friend_id, topic, digest, size) VALUES (?, ?, ?, ?)",
@@ -721,13 +733,44 @@ class Store:
             )
         }
 
+    def _friend_topic_size(self, friend_id: str, topic: str) -> int | None:
+        row = self._db.execute(
+            "SELECT size FROM friend_topics WHERE friend_id = ? AND topic = ?", (friend_id, topic)
+        ).fetchone()
+        return None if row is None else int(row["size"])
+
+    def has_friend_topic(self, friend_id: str, topic: str) -> bool:
+        return self._friend_topic_size(friend_id, topic) is not None
+
+    def count_friend_topics(self, friend_id: str, prefix: str) -> int:
+        """How many of a friend's topics start with prefix (an index range)."""
+        row = self._db.execute(
+            "SELECT COUNT(*) AS n FROM friend_topics WHERE friend_id = ? AND topic >= ? AND topic < ?",
+            (friend_id, prefix, prefix + "\U0010ffff"),
+        ).fetchone()
+        return int(row["n"])
+
     def friend_bytes(self, friend_id: str, excluding: str | None = None) -> int:
         """How much is stored on the broker for a friend, leaving out one topic."""
-        row = self._db.execute(
-            "SELECT COALESCE(SUM(size), 0) AS total FROM friend_topics WHERE friend_id = ? AND topic != ?",
-            (friend_id, excluding or ""),
-        ).fetchone()
-        return int(row["total"])
+        total = self._friend_totals.get(friend_id)
+        if total is None:
+            row = self._db.execute(
+                "SELECT COALESCE(SUM(size), 0) AS total FROM friend_topics WHERE friend_id = ?", (friend_id,)
+            ).fetchone()
+            total = self._friend_totals[friend_id] = int(row["total"])
+        if excluding:
+            total -= self._friend_topic_size(friend_id, excluding) or 0
+        return total
+
+    def queue_friend_clear(self, topic: str) -> None:
+        self._db.execute("INSERT OR IGNORE INTO friend_clears (topic) VALUES (?)", (topic,))
+
+    def friend_clear_done(self, topic: str) -> None:
+        """Cleared, or replaced by something newer before it was."""
+        self._db.execute("DELETE FROM friend_clears WHERE topic = ?", (topic,))
+
+    def pending_friend_clears(self) -> list[str]:
+        return [r["topic"] for r in self._db.execute("SELECT topic FROM friend_clears ORDER BY topic")]
 
     def orphan_friend_topics(self) -> list[tuple[str, str]]:
         """(friend id, topic) left over from friends that no longer exist."""

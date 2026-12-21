@@ -41,7 +41,8 @@ async def run() -> None:
     relay = Relay(store, relay_broker)
 
     page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
-    friends = Friends(store, pending=relay.pending)
+    # Its own connection slots, separate from devices'.
+    friends = Friends(store)
     link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends)
     public = web.AppRunner(create_public_app(
         store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,

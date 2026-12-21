@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.4
+
+Security fixes from a review of the Server. Update both Servers of a friend link: friends need 0.6.4 or later on both sides.
+
+- **A device can only create its own two entities.** A paired device could publish a discovery config under a longer topic, such as `homeassistant/update/gsa_<name>/x/config`. Home Assistant read that as another entity, and the Server didn't check it. Such topics are now refused. The sensor's and update entity's configs may only use exactly the topics and template Gaming Status Agent uses.
+- **Someone who isn't your friend can't use up the Server's memory.** A friend's Server now sends its key before the connection opens, and connections without a valid key may only send a few KB. Before, anyone could send a large compressed first message that the Server read before checking the key. A device's first message is limited to 160 KiB for the same reason. Because of this change, a friend's Server on 0.6.3 or earlier can't connect until it's updated.
+- **Removing a friend always removes their players.** If the Server restarted, or the broker was down, right after you removed a friend, their players could stay in Home Assistant. What's left to remove is now saved, and removed once the broker is back.
+- **Pairing can't be blocked as easily.** Device codes, friend codes, and friend leave requests each have their own limit on wrong attempts, and pairing has its own connection slots, separate from devices and friends reconnecting. A home's IPv6 addresses count as one address. A request body that takes more than 10 seconds to arrive is refused.
+- **A device's last will can only mark its own sensor Offline.** Before, it could name another of its topics, which wasn't counted toward its storage limit or cleared when it was revoked.
+- **Revoking or pausing always disconnects.** A device or friend that reconnected at that moment could stay connected.
+- **One visitor can't take the public page down.** Requests Home Assistant has to answer are limited for each visitor and for all visitors together, below Home Assistant's own limit.
+- **Friends' messages stay quick to check.** Each friend can store at most 5,000 images, and checking a message against a friend's limits no longer reads everything they've stored.
+- **A friend's Server can't connect again after it removed you.**
+- **Discord pictures are removed more thoroughly** when you don't share gamertags with a friend, including server avatars, which also carry the Discord account's ID.
+
 ## 0.6.3
 
 - **Clearer device invites.** The invite fields' hints are shorter, so they fit: **Example: Sam's Laptop** and **Current device name (optional)**. While a device name is filled in, a note says that only a device already using that name can use the invite, and to leave it blank for a new device.

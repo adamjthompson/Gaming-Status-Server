@@ -493,3 +493,85 @@ async def test_sensor_size_limit_counts_utf8(pair, monkeypatch, caplog):
     # Too large for the sending Server: not shared, and logged.
     host.friends.local_message(library_topic, library)
     assert "Not sharing gaming_status/share/sam/sensor.library_steam" in caplog.text
+
+
+# --- 0.6.4 ---------------------------------------------------------------------
+async def test_friend_connection_without_a_key_gets_a_small_limit(pair):
+    host, guest, host_fid, guest_fid = pair
+    async with aiohttp.ClientSession() as http:
+        for headers in ({}, {"Authorization": "Bearer gssf_wrong"}):
+            async with http.ws_connect(f"{host.url}/api/v1/friend", headers=headers) as ws:
+                assert not ws.compress  # no compression before the key is known
+                await ws.send_str(json.dumps({"type": "hello", "pad": "x" * 8000}))
+                msg = await ws.receive(timeout=5)
+                assert msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+                assert ws.close_code == aiohttp.WSCloseCode.MESSAGE_TOO_BIG
+
+
+async def test_old_servers_key_in_the_hello_is_refused(pair):
+    host, guest, host_fid, guest_fid = pair
+    key = guest.store.friend_key(guest_fid)
+    async with aiohttp.ClientSession() as http:
+        async with http.ws_connect(f"{host.url}/api/v1/friend") as ws:
+            await ws.send_json({"type": "hello", "protocol": 1, "key": key})
+            reply = await ws.receive_json()
+    assert reply["code"] == "unsupported_protocol"
+
+
+async def test_a_friend_that_left_cant_connect(pair):
+    host, guest, host_fid, guest_fid = pair
+    host.store.friend_reported(host_fid, ended="removed")
+    await guest.friends._links[guest_fid].ws.close()
+    await eventually(lambda: guest.store.get_friend(guest_fid).ended == "removed")
+    assert not host.friends.connected(host_fid)
+
+
+async def test_clears_survive_a_restart(pair, tmp_path):
+    host, guest, host_fid, guest_fid = pair
+    host.friends.local_message(*sensor("Sam", "sensor.master", "Halo"))
+    await _share_sam(host, guest, host_fid, guest_fid)
+    ref = guest.store.get_friend(guest_fid).ref
+    topic = f"gaming_status_server/friends/{ref}/sam/sensor.master"
+    received: dict[str, bytes] = {}
+    await eventually(lambda: received.update(guest.topics()) or topic in received)
+    await guest.friends.remove(guest_fid)
+    # Stopped before the clears were published: a new start sends them.
+    assert topic in guest.store.pending_friend_clears()
+    after = Friends(guest.store)
+    after.start()
+    outbox = dict(after.take_outbox())
+    assert outbox.get(topic) == b""
+    after.published(topic, b"")
+    assert guest.store.pending_friend_clears() == []
+    await after.close()
+
+
+async def test_a_friend_can_store_only_so_many_images(pair, monkeypatch):
+    host, guest, host_fid, guest_fid = pair
+    monkeypatch.setattr(fr, "MAX_FRIEND_ART", 0)
+    digest = hashlib.sha256(PNG).hexdigest()
+    avatar = "/local/gaming_status/sam_avatar.png"
+    topic, payload = sensor("Sam", "sensor.master", "Halo", entity_picture=avatar)
+    message = json.loads(payload)
+    message["art"] = {avatar: {"hash": digest, "ext": "png"}}
+    host.friends.local_message(topic, json.dumps(message).encode())
+    host.friends.local_art(f"gaming_status/share_art/{digest}", PNG)
+    await _share_sam(host, guest, host_fid, guest_fid)
+    ref = guest.store.get_friend(guest_fid).ref
+    received: dict[str, bytes] = {}
+    await eventually(lambda: received.update(guest.topics())
+                     or f"gaming_status_server/friends/{ref}/sam/sensor.master" in received)
+    await asyncio.sleep(0.3)
+    received.update(guest.topics())
+    assert f"gaming_status_server/friend_art/{ref}/{digest}" not in received
+
+
+async def test_wrong_friend_codes_dont_lock_device_pairing(pair):
+    host, guest, host_fid, guest_fid = pair
+    async with aiohttp.ClientSession() as http:
+        for _ in range(12):
+            async with http.post(f"{host.url}/api/v1/friend/pair", json={"code": "ABCD-EFGH"}) as resp:
+                pass
+        assert resp.status == 429
+        async with http.post(f"{host.url}/api/v1/pair", json={"code": "ABCD-EFGH", "device": {}}) as resp:
+            assert resp.status != 429

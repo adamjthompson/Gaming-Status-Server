@@ -2,11 +2,15 @@
 stored-message quota, slowing a flooding device, fixed device names on
 invites, and approval for a device taking over an existing sensor."""
 
+import dataclasses
 import json
 import sqlite3
 
+import aiohttp
+
 import pytest
 
+from gss import relay as relay_module
 from gss import store as store_module
 from gss.public_app import create_public_app
 from gss.ratelimit import FailureLimiter
@@ -305,3 +309,41 @@ def test_upgrade_from_0_1_database(tmp_path, clock):
         assert s.record_retained("d1", "t", 5) is None
     finally:
         s.close()
+
+
+# --- 0.6.4 ---------------------------------------------------------------------
+async def test_will_only_on_the_sensor_state(client, store, clock):
+    status, paired, _ = await pair_as(client, store, clock, "bob")
+    ws, reply = await connect(client, paired["token"],
+                              {"will": {"topic": "gaming_status_agent/bob/junk", "payload": "x" * 1000}})
+    assert reply["code"] == "forbidden"
+    await ws.close()
+    ws, reply = await connect(client, paired["token"],
+                              {"will": {"topic": "homeassistant/sensor/gsa_bob/state", "payload": "{}"}})
+    assert reply["type"] == "welcome"
+    await ws.close()
+
+
+async def test_oversized_device_hello_is_refused_before_parsing(client, store, clock):
+    status, paired, _ = await pair_as(client, store, clock, "bob")
+    ws = await client.ws_connect("/api/v1/agent")
+    await ws.send_str(json.dumps({**HELLO, "token": paired["token"], "pad": "x" * (200 * 1024)}))
+    reply = await ws.receive_json()
+    assert reply["code"] == "bad_request" and "too large" in reply["message"]
+
+
+async def test_revoked_while_replacing_is_disconnected(client, store, clock, monkeypatch):
+    status, paired, _ = await pair_as(client, store, clock, "bob")
+    first, reply = await connect(client, paired["token"], {"will": None})
+    assert reply["type"] == "welcome"
+    # Revoked while the new connection waited for the old one to close.
+    real = store.get_device
+    monkeypatch.setattr(store, "get_device",
+                        lambda device_id: dataclasses.replace(real(device_id), revoked=True))
+    second = await client.ws_connect("/api/v1/agent")
+    await second.send_json({**HELLO, "token": paired["token"], "will": None})
+    msg = await second.receive(timeout=5)
+    while msg.type == aiohttp.WSMsgType.TEXT:
+        msg = await second.receive(timeout=5)
+    assert second.close_code == relay_module.CLOSE_REVOKED
+    await first.close()

@@ -78,7 +78,7 @@ The first message must be `hello`, within 10 seconds. Connections that haven't s
 }
 ```
 
-The token can be sent as `Authorization: Bearer gss_…` on the upgrade request instead. `will` is the same last will the client would give an MQTT broker. The Server publishes it whenever the connection ends without a `bye`: a dropped network, a missed heartbeat, a revoke, a Server restart, or the Server process dying (the broker then publishes it itself), or the owner pausing the device. To change the will, reconnect.
+The token can be sent as `Authorization: Bearer gss_…` on the upgrade request instead. The hello may be at most 160 KiB; a larger one is refused with `bad_request` before it's read. `will` is the same last will the client would give an MQTT broker, and its topic must be the device's sensor state, `homeassistant/sensor/gsa_<profile>/state` (0.6.4). The Server publishes it whenever the connection ends without a `bye`: a dropped network, a missed heartbeat, a revoke, a Server restart, or the Server process dying (the broker then publishes it itself), or the owner pausing the device. To change the will, reconnect.
 
 The Server answers:
 
@@ -190,9 +190,17 @@ gaming_status_agent/<profile>/…
 
 `<profile>` is the device name, sanitized the way the Agent's `sanitize_topic_part` does it: lower case, characters other than `a-z`, `0-9` and `_` replaced with `_`, leading and trailing `_` removed, and `user` if empty. The Server applies the same rule to `device.profile` when pairing. Use the same device name as before, and an Agent that switches from direct MQTT keeps its Home Assistant sensor.
 
-The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/config` and `homeassistant/update/gsa_<profile>/config`):
+The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/config` and `homeassistant/update/gsa_<profile>/config`). They're the only two a device may publish: Home Assistant would read a topic such as `homeassistant/update/gsa_<profile>/x/config` as another entity, so any other `homeassistant/…/config` topic is refused, even empty (0.6.4).
 
-- Every topic in them (`state_topic`, `command_topic`, `json_attributes_topic`, availability topics, abbreviated forms, and `~` substitutions) must be inside the device's topics.
+- Each config may set only the topics the Agent uses, each to exactly the device's own (after `~` substitution, and in abbreviated forms too). Availability and other topic keys aren't allowed (0.6.4):
+
+  | | Sensor config | Update config |
+  |---|---|---|
+  | `state_topic` | `homeassistant/sensor/gsa_<profile>/state` | `homeassistant/update/gsa_<profile>/state` |
+  | `json_attributes_topic` | `homeassistant/sensor/gsa_<profile>/state` | not allowed |
+  | `command_topic` | not allowed | `homeassistant/update/gsa_<profile>/install` |
+
+- The only template allowed is the Agent's own, `value_template` set to `{{ value_json['Game Title'] }}`. Home Assistant renders templates, so no other `*_template` key is allowed (0.6.4).
 - IDs must be exactly the device's own. A longer ID isn't allowed, so device `steam` can't claim `sensor.gsa_steam_deck`:
 
   | | Sensor config | Update config |
@@ -243,15 +251,17 @@ Sharing players with friends (0.6.0) adds these, also retained:
 
 A shared sensor's message can include `art`: for each of its own artwork paths (`/local/gaming_status_cache/…` or `/local/gaming_status/…`, without `?v=`), either `{"source": "https://…"}`, the public address the image was downloaded from, or `{"hash": "<sha256>", "ext": "png"}`, for an image published at `gaming_status/share_art/<sha256>`. The receiving Gaming Status uses its own cached copy of the same game's artwork if it has one, downloads the source otherwise, and uses an image sent over the link last.
 
-## Friends (0.6.0)
+## Friends (0.6.0, protocol 2 since 0.6.4)
 
 Two Servers can share their owners' Gaming Status players with each other. Only one of them needs a public address.
 
 ### Linking
 
 1. The host's web UI creates a friend invite: a code like device invites, as a link `https://<host>/friend/XXXX-XXXX`. It works once and expires after the **Invite lifetime**.
-2. The guest's Server sends `POST /api/v1/friend/pair` to the host with `{"code": "XXXX-XXXX", "version": "0.6.0"}`. The host answers `{"protocol": 1, "key": "gssf_…", "websocket": "/api/v1/friend"}`. Wrong codes are rate limited the same way as device pairing. The host stores only the key's hash, and the guest stores the key.
-3. The guest opens the WebSocket at `/api/v1/friend` and sends `{"type": "hello", "protocol": 1, "key": "gssf_…", "version": "…"}`. The host answers `{"type": "welcome", "protocol": 1, "version": "…"}`. The guest reconnects by itself, with backoff, whenever the link drops.
+2. The guest's Server sends `POST /api/v1/friend/pair` to the host with `{"code": "XXXX-XXXX", "version": "0.6.0"}`. The host answers `{"protocol": 1, "key": "gssf_…", "websocket": "/api/v1/friend"}`. Wrong codes are rate limited the same way as device pairing, with a limit of their own. The host stores only the key's hash, and the guest stores the key.
+3. The guest opens the WebSocket at `/api/v1/friend` with the header `Authorization: Bearer gssf_…`, and sends `{"type": "hello", "protocol": 2, "version": "…"}`. The host answers `{"type": "welcome", "protocol": 2, "version": "…"}`. The guest reconnects by itself, with backoff, whenever the link drops.
+   - The host checks the key before it accepts the connection. Without a valid key, the connection may only carry messages of up to 4 KiB, without compression, so it can't make the host hold or read megabytes. With protocol 1 (0.6.0 to 0.6.3), the key was in the hello; a host on 0.6.4 or later answers that with `unsupported_protocol`, so both Servers need 0.6.4 or later.
+   - A friend that left (removed this side) can't connect again with its old key.
 4. If the guest removes the host while their link is down, it sends `POST /api/v1/friend/leave` with `{"key": "gssf_…"}`, so the host finds out.
 
 ### Messages, both ways
@@ -270,7 +280,7 @@ Each side sends `offer` and `accept` when the link opens and whenever its owner 
 Each side enforces its own choices and doesn't rely on the other to filter anything. The receiving side also checks everything it gets:
 - names and IDs must follow the patterns above;
 - at most 200 sensors for each player, 1 MiB for each sensor, and 8 MiB for each message. Gaming Status keeps a shared sensor under 1,000,000 bytes by shortening its longest lists, so it stays well under Mosquitto 2.1's default limit of 2,000,000 bytes for one message, which disconnects the client that sends more;
-- at most 128 MiB stored for each friend, sensors and images together. Past that, new sensors and images are refused, and sensors already held can still change if they don't grow past it;
+- at most 128 MiB stored for each friend, sensors and images together, and at most 5,000 images. Past that, new sensors and images are refused, and sensors already held can still change if they don't grow past it;
 - a friend sending faster than 50 messages a second, or 1 MiB a second, is slowed down, not cut off;
 - addresses in attributes are kept only for game image services (Steam, Xbox, PlayStation, SteamGridDB, Epic Games, GOG, Ubisoft, Nintendo, and Discord's image servers) and for Gaming Status's own cached artwork paths (`/local/gaming_status_cache/…` and `/local/gaming_status/…`). Any other address is removed;
 - unless the owner turned on **Share gamertags** for that friend, gamertags, display names, and Discord pictures are removed before sending;
@@ -281,7 +291,7 @@ Each side enforces its own choices and doesn't rely on the other to filter anyth
 | Code | Meaning | The guest |
 |---|---|---|
 | 4001 | Unknown key: the host removed this friend. | Stops, and shows **Removed you**. |
-| 4004 | Unsupported protocol. | Stops. |
+| 4004 | Replaced by a newer connection from the same friend. | Reconnects. |
 | 4005 | Removed by the other side. | Stops, and shows **Removed you**. |
-| 4006 | Didn't say hello in time. | Reconnects. |
+| 4006 | No hello in time, or an unsupported protocol (the `error` message says which). | Reconnects, with backoff. |
 | 4007 | Paused by the host. | Retries about once a minute. |
