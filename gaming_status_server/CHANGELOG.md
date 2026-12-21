@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3
+
+- **Clearer device invites.** The invite fields' hints are shorter, so they fit: **Example: Sam's Laptop** and **Current device name (optional)**. While a device name is filled in, a note says that only a device already using that name can use the invite, and to leave it blank for a new device.
+- **The Sensor column** replaces **Reports as**, and shows the sensor's name, such as `gsa_voidbox`.
+- **A device's ⓘ notes open in a row below it,** so the columns no longer move when you select the ⓘ.
+
 ## 0.6.2
 
 - **Friends can't knock the Server off the MQTT broker.** Mosquitto 2.1 disconnects a client that sends a message over 2,000,000 bytes, which also drops everything else that client was sending. The Server accepted shared sensors of up to 4 MiB and images of up to 2 MiB, from Gaming Status and from friends. It now stores at most 1 MiB for each sensor and 512 KiB for each image, with at most 20 images sent as files for each sensor. Gaming Status 2026.12.11 shortens larger sensors to fit. A friend's sensor that's still too large is logged and not stored.

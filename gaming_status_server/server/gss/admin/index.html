@@ -57,6 +57,10 @@
   .empty { color: var(--muted); margin: 0; }
   .hint { font-size: 13px; margin: 8px 0 0; }
   .warning { color: var(--warn); font-size: 13px; margin-top: 4px; }
+  /* A device's ⓘ notes open in a row of their own, so the columns don't move. */
+  tr.has-note > td { border-bottom: none; }
+  tr.note-row > td { padding-top: 0; }
+  tr.note-row .hint { margin: 0; }
   dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 20px; max-width: 30em; }
   dialog::backdrop { background: rgba(0, 0, 0, .45); }
   dialog form { display: block; }
@@ -107,21 +111,22 @@
       Steam Deck plugin. They report to your Home Assistant through this Server.</p>
     <p class="empty" id="devices-empty" hidden>No devices yet. Invite one below.</p>
     <table id="devices" hidden>
-      <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Reports as</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Sensor</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
 
     <div class="part">
       <h3>Invite a device</h3>
       <form id="invite-form">
-        <input type="text" id="invite-label" maxlength="60" placeholder="Who it's for, for example Sam's laptop" aria-label="Who the invite is for">
-        <input type="text" id="invite-device-name" maxlength="60" placeholder="Its device name in the Agent (optional)" aria-label="Device name it must use (optional)">
+        <input type="text" id="invite-label" maxlength="60" placeholder="Example: Sam's Laptop" aria-label="Who the invite is for">
+        <input type="text" id="invite-device-name" maxlength="60" placeholder="Current device name (optional)" aria-label="Current device name in Gaming Status Agent (optional)">
         <select id="invite-player" aria-label="Gaming Status player (optional)" hidden></select>
         <input type="text" id="invite-new-player" maxlength="60" placeholder="New player's name" aria-label="New player's name" hidden>
         <button class="primary" type="submit">Create invite</button>
       </form>
-      <p class="muted hint">Set the device name to let only that device use the invite. Use it for one of your own
-        computers switching from MQTT: it then takes over its existing sensor without needing your approval.
+      <p class="warning" id="device-name-note" role="status" hidden></p>
+      <p class="muted hint">Enter the current device name only for one of your own computers switching from MQTT:
+        it then takes over its existing sensor without needing your approval.
         <span id="player-hint" hidden>Choose a player, and once the device is approved, Gaming Status adds its sensor to
         that player, or adds the new player with it.</span></p>
       <div id="invite-result" hidden>
@@ -441,6 +446,7 @@ function render() {
     if (d.revoked && d.revoked_at) {
       notes.push(`Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`);
     }
+    let noteRow = null;
     if (notes.length) {
       const open = openNotes.has(d.id);
       const info = el('button', 'ⓘ', 'info');
@@ -452,10 +458,17 @@ function render() {
         render();
       });
       statusCell.append(info);
-      if (open) for (const note of notes) statusCell.append(el('div', note, 'hint muted'));
+      if (open) {
+        tr.classList.add('has-note');
+        noteRow = el('tr', null, 'note-row');
+        const cell = el('td');
+        cell.colSpan = 6;
+        for (const note of notes) cell.append(el('div', note, 'hint muted'));
+        noteRow.append(cell);
+      }
     }
     tr.append(statusCell);
-    tr.append(el('td', d.profile, 'hide-narrow'));
+    tr.append(el('td', `gsa_${d.profile}`, 'hide-narrow'));
     tr.append(el('td', [agentName(d.agent), d.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
     // While connected, the device is being seen right now; last_seen only
     // changes when it sends something or disconnects.
@@ -486,6 +499,7 @@ function render() {
     }
     tr.append(actions);
     tbody.append(tr);
+    if (noteRow) tbody.append(noteRow);
   }
 
   renderInvites('device-invites', state.invites, (i) => {
@@ -718,6 +732,18 @@ document.getElementById('invite-player').addEventListener('change', (event) => {
   if (!newName.hidden) newName.focus();
 });
 
+// Naming the device limits the invite to it: say so while it's filled in.
+function updateDeviceNameNote() {
+  const name = document.getElementById('invite-device-name').value.trim();
+  const note = document.getElementById('device-name-note');
+  note.hidden = !name;
+  note.textContent = name
+    ? `Note: Only a device already named "${name}" in Gaming Status Agent can use this invite. ` +
+      'Leave the device name blank for a new device.'
+    : '';
+}
+document.getElementById('invite-device-name').addEventListener('input', updateDeviceNameNote);
+
 document.getElementById('invite-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = document.getElementById('invite-label');
@@ -746,6 +772,7 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
     document.getElementById('invite-result').hidden = false;
     input.value = '';
     deviceName.value = '';
+    updateDeviceNameNote();
     playerSelect.value = '';
     newPlayer.value = '';
     newPlayer.hidden = true;
