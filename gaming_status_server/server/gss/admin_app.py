@@ -136,7 +136,7 @@ def create_admin_app(
                 "expires_at": invite.expires_at, "profile": invite.profile,
                 "player": invite.player, "new_player": invite.new_player}
 
-    def friend_json(f: Friend) -> dict:
+    def friend_json(f: Friend, self_links: dict[str, str]) -> dict:
         return {
             "id": f.id,
             "label": f.label,
@@ -156,7 +156,13 @@ def create_admin_app(
             "their_libraries": f.their_libraries,
             "paused": f.paused,
             "ended": f.ended,
+            # The other end's id when this is a link to this same Server.
+            "self_link": self_links.get(f.id),
         }
+
+    def friends_json() -> list[dict]:
+        self_links = store.self_links()
+        return [friend_json(f, self_links) for f in store.friends()]
 
     def friend_invite_json(i: FriendInvite) -> dict:
         return {"id": i.id, "label": i.label, "created_at": i.created_at, "expires_at": i.expires_at}
@@ -176,7 +182,7 @@ def create_admin_app(
             "players": link.players if link else None,
             "devices": [device_json(d) for d in store.devices()],
             "invites": [invite_json(i) for i in store.active_invites(clock())],
-            "friends": [friend_json(f) for f in store.friends()] if friends else None,
+            "friends": friends_json() if friends else None,
             "friend_invites": [friend_invite_json(i) for i in store.active_friend_invites(clock())] if friends else [],
         }
 

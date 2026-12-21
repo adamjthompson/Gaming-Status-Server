@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- **Clearer web UI.** It now has two sections, **Devices** and **Friends**, each with its own invite form and its own **Open invites** list.
+- **Friend cards show each direction separately.** Each friend's card has a **↑ Sending to** line and a **↓ Receiving from** line, each with its own **Choose…** button, so choosing what you send and what you receive are separate steps. The card also says who invited whom, and shows the friend's Server version.
+- **Adding a friend is two clear choices:** **Invite someone**, when their Server connects to yours, or **Use an invite you received**, when yours connects to theirs.
+- **Links to this same Server are labeled.** When you link your Server to itself for testing, both cards are marked **This Server (test)**.
+
 ## 0.6.0
 
 - **Share players with friends.** A new **Friends** section links your Server with a friend's, so each of you can add the other's Gaming Status players to your own Home Assistant. It works both ways over one connection, and only one of you needs a public URL. You choose which players each friend gets, and whether to include gamertags. Your friend chooses which of yours to add, and whether to include game libraries. A player they've just started sharing is marked **New** and isn't added until you select it. **Pause** stops sharing both ways for now, and **Remove** ends it on both sides. Credentials, account IDs, and parental controls are never shared, and links in what a friend sends are kept only for known game image services. This needs Gaming Status 2026.12.11 or later on both sides. See **Friends** in the documentation.

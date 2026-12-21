@@ -275,6 +275,8 @@ async def test_admin_api(pair, aiohttp_client):
     client = await aiohttp_client(host.admin)
     status = await (await client.get("/api/status")).json()
     assert status["friends"][0]["label"] == "Alex" and status["friends"][0]["connected"] is True
+    # Two separate Servers: not a link to itself.
+    assert status["friends"][0]["self_link"] is None
     result = await (await client.post("/api/friends/invites", json={"label": "Jo"})).json()
     assert result["link"].startswith(host.url + "/friend/")
     resp = await client.post(f"/api/friends/{host_fid}/update", json={"shared": ["Sam", "Sam", " Kim "]})

@@ -70,9 +70,24 @@
   dialog h3 { font-size: 14px; margin: 16px 0 0; }
   dialog input[type=text] { width: 100%; }
   .tag { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--warn); color: var(--card); margin-left: 4px; }
-  #friend-connect-form { margin-top: 10px; }
+  h3 { font-size: 15px; margin: 0 0 10px; }
+  .part { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
+  .add-friend { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .box { border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+  .box h4 { font-size: 14px; margin: 0 0 2px; }
+  .box form { margin-top: 10px; }
+  .friend { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .friend-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .friend-head .name { font-weight: 600; }
+  .friend-head .actions { margin-left: auto; display: flex; gap: 4px; }
+  .pill.test { color: var(--accent); }
+  .dir { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .dir .arrow { flex: none; width: 1.4em; text-align: center; font-size: 17px; color: var(--muted); }
+  .dir .body { flex: 1; min-width: 0; }
+  .dir .title { font-size: 13px; color: var(--muted); }
+  .dir button { flex: none; }
   .copy-status.ok { color: var(--ok); } .copy-status.bad { color: var(--warn); }
-  @media (max-width: 640px) { .invite { grid-template-columns: 1fr; } .hide-narrow { display: none; } }
+  @media (max-width: 640px) { .invite, .add-friend { grid-template-columns: 1fr; } .hide-narrow { display: none; } }
 </style>
 </head>
 <body>
@@ -86,81 +101,105 @@
   </div>
   <div id="notices"></div>
 
-  <section>
-    <h2>Invite a device</h2>
-    <form id="invite-form">
-      <input type="text" id="invite-label" maxlength="60" placeholder="Who it's for, for example Sam's laptop" aria-label="Who the invite is for">
-      <input type="text" id="invite-device-name" maxlength="60" placeholder="Its device name in the Agent (optional)" aria-label="Device name it must use (optional)">
-      <select id="invite-player" aria-label="Gaming Status player (optional)" hidden></select>
-      <input type="text" id="invite-new-player" maxlength="60" placeholder="New player's name" aria-label="New player's name" hidden>
-      <button class="primary" type="submit">Create invite</button>
-    </form>
-    <p class="muted hint">Set the device name to let only that device use the invite. Use it for one of your own
-      computers switching from MQTT: it then takes over its existing sensor without needing your approval.
-      <span id="player-hint" hidden>Choose a player, and once the device is approved, Gaming Status adds its sensor to
-      that player, or adds the new player with it.</span></p>
-    <div id="invite-result" hidden>
-      <div class="invite">
-        <div>
-          <p class="muted" style="margin:0">Invite code</p>
-          <div class="code" id="invite-code"></div>
-          <div id="invite-link-row">
-            <p class="muted" style="margin:12px 0 0">Invite link: paste this into Gaming Status Agent</p>
-            <div class="link" id="invite-link"></div>
-            <p style="margin:8px 0 0"><button type="button" id="copy-link">Copy link</button>
-              <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span></p>
-          </div>
-          <p class="muted" id="invite-expiry" style="margin:12px 0 0"></p>
-        </div>
-        <div class="qr" id="invite-qr"></div>
-      </div>
-    </div>
-  </section>
-
-  <section>
+  <section id="devices-section">
     <h2>Devices</h2>
-    <p class="empty" id="devices-empty" hidden>No devices yet. Create an invite to connect one.</p>
+    <p class="muted hint" style="margin:0 0 12px">Your own computers and handhelds running Gaming Status Agent or the
+      Steam Deck plugin. They report to your Home Assistant through this Server.</p>
+    <p class="empty" id="devices-empty" hidden>No devices yet. Invite one below.</p>
     <table id="devices" hidden>
       <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Reports as</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
+
+    <div class="part">
+      <h3>Invite a device</h3>
+      <form id="invite-form">
+        <input type="text" id="invite-label" maxlength="60" placeholder="Who it's for, for example Sam's laptop" aria-label="Who the invite is for">
+        <input type="text" id="invite-device-name" maxlength="60" placeholder="Its device name in the Agent (optional)" aria-label="Device name it must use (optional)">
+        <select id="invite-player" aria-label="Gaming Status player (optional)" hidden></select>
+        <input type="text" id="invite-new-player" maxlength="60" placeholder="New player's name" aria-label="New player's name" hidden>
+        <button class="primary" type="submit">Create invite</button>
+      </form>
+      <p class="muted hint">Set the device name to let only that device use the invite. Use it for one of your own
+        computers switching from MQTT: it then takes over its existing sensor without needing your approval.
+        <span id="player-hint" hidden>Choose a player, and once the device is approved, Gaming Status adds its sensor to
+        that player, or adds the new player with it.</span></p>
+      <div id="invite-result" hidden>
+        <div class="invite">
+          <div>
+            <p class="muted" style="margin:0">Invite code</p>
+            <div class="code" id="invite-code"></div>
+            <div id="invite-link-row">
+              <p class="muted" style="margin:12px 0 0">Invite link: paste this into Gaming Status Agent</p>
+              <div class="link" id="invite-link"></div>
+              <p style="margin:8px 0 0"><button type="button" id="copy-link">Copy link</button>
+                <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span></p>
+            </div>
+            <p class="muted" id="invite-expiry" style="margin:12px 0 0"></p>
+          </div>
+          <div class="qr" id="invite-qr"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="part">
+      <h3>Open invites</h3>
+      <p class="empty" id="device-invites-empty">No open device invites.</p>
+      <table id="device-invites" hidden>
+        <thead><tr><th>For</th><th>Expires</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
   </section>
 
   <section id="friends-section" hidden>
     <h2>Friends</h2>
     <p class="muted hint" style="margin:0 0 12px">Share your Gaming Status players with friends who also run Gaming Status
-      Server, and add theirs to your Home Assistant. You choose which players each friend gets. Account IDs and parental
-      controls are never shared. A child's gaming activity would be visible to that friend's household.</p>
-    <form id="friend-invite-form">
-      <input type="text" id="friend-label" maxlength="60" placeholder="Your friend's name" aria-label="Your friend's name">
-      <button class="primary" type="submit">Invite a friend</button>
-    </form>
-    <div id="friend-invite-result" hidden>
-      <p class="muted" style="margin:12px 0 0">Friend invite link: send this to your friend to paste into their Gaming Status Server</p>
-      <div class="link" id="friend-invite-link"></div>
-      <p style="margin:8px 0 0"><button type="button" id="copy-friend-link">Copy link</button>
-        <span id="copy-friend-status" class="copy-status" role="status" aria-live="polite"></span></p>
-      <p class="muted" id="friend-invite-expiry" style="margin:8px 0 0"></p>
-    </div>
-    <form id="friend-connect-form">
-      <input type="text" id="friend-link" maxlength="300" placeholder="Paste a friend's invite link" aria-label="A friend's invite link">
-      <input type="text" id="friend-connect-label" maxlength="60" placeholder="Their name" aria-label="Your friend's name">
-      <button type="submit">Connect to a friend</button>
-    </form>
-    <p class="empty" id="friends-empty" style="margin-top:12px">No friends yet.</p>
-    <table id="friends" hidden style="margin-top:8px">
-      <thead><tr><th>Name</th><th>Status</th><th>You share</th><th>You receive</th><th></th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </section>
+      Server, and add theirs to your Home Assistant. For each friend, you choose what you send and what you receive.
+      Account IDs and parental controls are never shared. A child's gaming activity would be visible to that friend's
+      household.</p>
+    <p class="empty" id="friends-empty">No friends yet. Add one below.</p>
+    <div id="friends"></div>
 
-  <section>
-    <h2>Open invites</h2>
-    <p class="empty" id="invites-empty">No open invites.</p>
-    <table id="invites" hidden>
-      <thead><tr><th>Name</th><th>Expires</th><th></th></tr></thead>
-      <tbody></tbody>
-    </table>
+    <div class="part">
+      <h3>Add a friend</h3>
+      <div class="add-friend">
+        <div class="box">
+          <h4>Invite someone</h4>
+          <p class="muted hint" style="margin:0">Their Server connects to yours, so yours needs its public URL set.</p>
+          <form id="friend-invite-form">
+            <input type="text" id="friend-label" maxlength="60" placeholder="Your friend's name" aria-label="Your friend's name">
+            <button class="primary" type="submit">Create invite</button>
+          </form>
+          <div id="friend-invite-result" hidden>
+            <p class="muted" style="margin:12px 0 0">Send this link to your friend. They paste it under
+              <strong>Use an invite you received</strong> on their Server.</p>
+            <div class="link" id="friend-invite-link"></div>
+            <p style="margin:8px 0 0"><button type="button" id="copy-friend-link">Copy link</button>
+              <span id="copy-friend-status" class="copy-status" role="status" aria-live="polite"></span></p>
+            <p class="muted" id="friend-invite-expiry" style="margin:8px 0 0"></p>
+          </div>
+        </div>
+        <div class="box">
+          <h4>Use an invite you received</h4>
+          <p class="muted hint" style="margin:0">Your Server connects to theirs. This works without a public URL.</p>
+          <form id="friend-connect-form">
+            <input type="text" id="friend-link" maxlength="300" placeholder="Paste their invite link" aria-label="A friend's invite link">
+            <input type="text" id="friend-connect-label" maxlength="60" placeholder="Their name" aria-label="Your friend's name">
+            <button class="primary" type="submit">Connect</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="part">
+      <h3>Open invites</h3>
+      <p class="empty" id="friend-invites-empty">No open friend invites.</p>
+      <table id="friend-invites" hidden>
+        <thead><tr><th>For</th><th>Expires</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
   </section>
 </main>
 
@@ -177,20 +216,28 @@
   </form>
 </dialog>
 
-<dialog id="friend-dialog">
+<dialog id="send-dialog">
   <form method="dialog">
-    <h2 id="friend-title"></h2>
-    <label style="display:block;margin-top:8px"><span class="muted hint">Name</span>
-      <input type="text" id="friend-name" maxlength="60"></label>
-    <h3 id="friend-share-title"></h3>
-    <div class="checks" id="friend-share"></div>
-    <p class="muted hint" id="friend-share-empty" hidden>Your players appear here once Gaming Status 2026.12.11 or later shares this broker.</p>
-    <label><input type="checkbox" id="friend-gamertags"><span>Share gamertags<br>
+    <h2 id="send-title"></h2>
+    <p class="muted hint" id="send-intro" style="margin:0"></p>
+    <div class="checks" id="send-players"></div>
+    <p class="muted hint" id="send-empty" hidden>Your players appear here once Gaming Status 2026.12.11 or later shares this broker.</p>
+    <label><input type="checkbox" id="send-gamertags"><span>Share gamertags<br>
       <span class="muted hint">Account names on each platform, and Discord pictures.</span></span></label>
-    <h3 id="friend-receive-title"></h3>
-    <div class="checks" id="friend-receive"></div>
-    <p class="muted hint" id="friend-receive-empty" hidden>They aren't sharing any players with you yet.</p>
-    <label><input type="checkbox" id="friend-libraries"><span>Include their game libraries<br>
+    <div class="buttons">
+      <button value="cancel">Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="receive-dialog">
+  <form method="dialog">
+    <h2 id="receive-title"></h2>
+    <p class="muted hint" id="receive-intro" style="margin:0"></p>
+    <div class="checks" id="receive-players"></div>
+    <p class="muted hint" id="receive-empty" hidden>They aren't sharing any players with you yet.</p>
+    <label><input type="checkbox" id="receive-libraries"><span>Include their game libraries<br>
       <span class="muted hint">The largest part. Leave this off to add their players without their libraries.</span></span></label>
     <div class="buttons">
       <button value="cancel">Cancel</button>
@@ -441,33 +488,29 @@ function render() {
     tbody.append(tr);
   }
 
-  renderFriends();
-
-  const invites = state.invites;
-  const ibody = document.querySelector('#invites tbody');
-  ibody.replaceChildren();
-  const friendInvites = state.friend_invites || [];
-  document.getElementById('invites').hidden = invites.length + friendInvites.length === 0;
-  document.getElementById('invites-empty').hidden = invites.length + friendInvites.length !== 0;
-  for (const i of friendInvites) {
-    const tr = el('tr');
-    tr.append(el('td', `Friend: ${i.label}`));
-    tr.append(el('td', when(i.expires_at), 'muted'));
-    const actions = el('td', null, 'actions');
-    actions.append(button('Cancel', async () => { state = await api(`api/friends/invites/${i.id}/delete`, {}); render(); }, 'danger'));
-    tr.append(actions);
-    ibody.append(tr);
-  }
-  for (const i of invites) {
-    const tr = el('tr');
+  renderInvites('device-invites', state.invites, (i) => {
     let invited = i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label;
     if (i.player) invited += i.new_player ? ` · new player ${i.player}` : ` · for ${i.player}`;
-    tr.append(el('td', invited));
+    return invited;
+  }, (i) => `api/invites/${i.id}/delete`);
+  renderFriends();
+}
+
+// An "Open invites" table: who each invite is for, when it expires, and Cancel.
+function renderInvites(id, invites, describe, cancelPath) {
+  const table = document.getElementById(id);
+  const tbody = table.querySelector('tbody');
+  tbody.replaceChildren();
+  table.hidden = invites.length === 0;
+  document.getElementById(`${id}-empty`).hidden = invites.length !== 0;
+  for (const i of invites) {
+    const tr = el('tr');
+    tr.append(el('td', describe(i)));
     tr.append(el('td', when(i.expires_at), 'muted'));
     const actions = el('td', null, 'actions');
-    actions.append(button('Cancel', async () => { state = await api(`api/invites/${i.id}/delete`, {}); render(); }, 'danger'));
+    actions.append(button('Cancel', async () => { state = await api(cancelPath(i), {}); render(); }, 'danger'));
     tr.append(actions);
-    ibody.append(tr);
+    tbody.append(tr);
   }
 }
 
@@ -482,53 +525,100 @@ function renderFriends() {
   const section = document.getElementById('friends-section');
   section.hidden = !Array.isArray(state.friends);
   if (section.hidden) return;
+  renderInvites('friend-invites', state.friend_invites || [], (i) => `${i.label}: waiting for them to connect`,
+                (i) => `api/friends/invites/${i.id}/delete`);
   const friends = state.friends;
-  const tbody = document.querySelector('#friends tbody');
-  tbody.replaceChildren();
-  document.getElementById('friends').hidden = friends.length === 0;
+  const list = document.getElementById('friends');
+  list.replaceChildren();
   document.getElementById('friends-empty').hidden = friends.length !== 0;
-  for (const f of friends) {
-    const tr = el('tr');
-    tr.append(el('td', f.label));
-    const status = friendStatus(f);
-    const statusCell = el('td');
-    statusCell.append(el('span', status[0], `pill ${status[1]}`));
-    if (!f.connected && !f.paused && !f.ended) statusCell.append(el('div', `Last connected: ${ago(f.last_seen)}`, 'hint muted'));
-    if (f.ended) statusCell.append(el('div', 'They removed you as a friend. Remove them here too.', 'hint muted'));
-    tr.append(statusCell);
-    const shareCell = el('td');
-    if (!f.shared.length) shareCell.append(el('span', 'Nobody', 'muted'));
-    for (const p of f.shared) {
-      const added = f.their_accepted.includes(p);
-      shareCell.append(el('div', added ? p : `${p} (not added yet)`, added ? '' : 'muted'));
-    }
-    tr.append(shareCell);
-    const receiveCell = el('td');
-    const receiving = f.accepted.filter(p => f.offered.includes(p));
-    if (!receiving.length && !f.new.length) receiveCell.append(el('span', f.offered.length ? 'None added' : 'Nobody', 'muted'));
-    for (const p of receiving) receiveCell.append(el('div', p));
-    if (f.new.length) {
-      const line = el('div', `${f.new.length} new`, 'warning');
-      receiveCell.append(line);
-    }
-    tr.append(receiveCell);
-    const actions = el('td', null, 'actions');
-    if (!f.ended) {
-      actions.append(iconButton('edit', 'Choose players', async () => editFriend(f), '',
-        'which players you share, and which of theirs you add'));
-      actions.append(iconButton(f.paused ? 'resume' : 'pause', f.paused ? 'Resume' : 'Pause',
-        async () => { state = await api(`api/friends/${f.id}/${f.paused ? 'resume' : 'pause'}`, {}); render(); },
-        '', f.paused ? (f.role === 'host' ? 'share with this friend again. Their Server reconnects within about a minute.' : 'share with this friend again.')
-                   : 'stop sharing both ways for now, keeping your choices.'));
-    }
-    actions.append(iconButton('revoke', 'Remove', async () => {
-      if (!confirm(`Remove ${f.label} as a friend? You stop sharing both ways, and their players are removed ` +
-                   'from your Home Assistant. To share again, one of you sends a new invite.')) return;
-      state = await api(`api/friends/${f.id}/remove`, {}); render();
-    }, 'danger'));
-    tr.append(actions);
-    tbody.append(tr);
+  for (const f of friends) list.append(friendCard(f));
+}
+
+// How this Server and the friend are linked, in a few words.
+function linkNote(f) {
+  const parts = [f.role === 'host' ? 'You invited them' : 'They invited you'];
+  if (f.their_version) parts.push(`Server ${f.their_version}`);
+  return parts.join(' · ');
+}
+
+function friendCard(f) {
+  const card = el('div', null, 'friend');
+  const head = el('div', null, 'friend-head');
+  head.append(el('span', f.label, 'name'));
+  const status = friendStatus(f);
+  head.append(el('span', status[0], `pill ${status[1]}`));
+  if (f.self_link) {
+    const test = el('span', 'This Server (test)', 'pill test');
+    test.title = 'A link from this Server to itself, for testing. Each end has its own card: '
+      + (f.role === 'host' ? 'this one is the end that sent the invite.' : 'this one is the end that used the invite.');
+    head.append(test);
   }
+  head.append(el('span', linkNote(f), 'muted hint'));
+  const actions = el('span', null, 'actions');
+  if (!f.ended) {
+    actions.append(iconButton('rename', 'Rename', async () => {
+      const label = prompt('New name for this friend', f.label);
+      if (label === null) return;
+      state = await api(`api/friends/${f.id}/update`, {label}); render();
+    }));
+    actions.append(iconButton(f.paused ? 'resume' : 'pause', f.paused ? 'Resume' : 'Pause',
+      async () => { state = await api(`api/friends/${f.id}/${f.paused ? 'resume' : 'pause'}`, {}); render(); },
+      '', f.paused ? (f.role === 'host' ? 'share with this friend again. Their Server reconnects within about a minute.' : 'share with this friend again.')
+                 : 'stop sharing both ways for now, keeping your choices.'));
+  }
+  actions.append(iconButton('revoke', 'Remove', async () => {
+    if (!confirm(`Remove ${f.label} as a friend? You stop sharing both ways, and their players are removed ` +
+                 'from your Home Assistant. To share again, one of you sends a new invite.')) return;
+    state = await api(`api/friends/${f.id}/remove`, {}); render();
+  }, 'danger'));
+  head.append(actions);
+  card.append(head);
+
+  if (f.ended) {
+    card.append(el('div', 'They removed you as a friend. Remove them here too.', 'hint muted'));
+    return card;
+  }
+  if (!f.connected && !f.paused) card.append(el('div', `Last connected: ${ago(f.last_seen)}`, 'hint muted'));
+
+  // What goes out.
+  const sending = el('div');
+  if (!f.shared.length) sending.append(el('span', 'Nothing yet', 'muted'));
+  f.shared.forEach((p, n) => {
+    if (n) sending.append(', ');
+    const added = f.their_accepted.includes(p);
+    sending.append(el('span', added ? p : `${p} (not added by them yet)`, added ? '' : 'muted'));
+  });
+  if (f.shared.length && f.share_gamertags) sending.append(el('span', ' · with gamertags', 'muted'));
+  card.append(direction('↑', `Sending to ${f.label}`, sending, `Choose what you send to ${f.label}`, () => editSending(f)));
+
+  // What comes in.
+  const receiving = el('div');
+  const added = f.accepted.filter(p => f.offered.includes(p));
+  added.forEach((p, n) => { if (n) receiving.append(', '); receiving.append(el('span', p)); });
+  if (added.length && f.libraries) receiving.append(el('span', ' · with game libraries', 'muted'));
+  for (const p of f.new) {
+    if (receiving.childNodes.length) receiving.append(' ');
+    const item = el('span', p, 'muted');
+    item.append(el('span', 'New', 'tag'));
+    receiving.append(item);
+  }
+  if (!receiving.childNodes.length) {
+    receiving.append(el('span', f.offered.length ? `None added. They share ${f.offered.length}.` : 'They aren\'t sharing any players with you yet', 'muted'));
+  }
+  card.append(direction('↓', `Receiving from ${f.label}`, receiving, `Choose what you receive from ${f.label}`, () => editReceiving(f)));
+  return card;
+}
+
+function direction(arrow, title, content, label, onChoose) {
+  const row = el('div', null, 'dir');
+  row.append(el('span', arrow, 'arrow'));
+  const body = el('div', null, 'body');
+  body.append(el('div', title, 'title'), content);
+  row.append(body);
+  const choose = button('Choose…', onChoose);
+  choose.setAttribute('aria-label', label);
+  row.append(choose);
+  return row;
 }
 
 function checkList(container, names, selected, tags) {
@@ -550,34 +640,40 @@ function checked(container) {
   return [...container.querySelectorAll('input:checked')].map(box => box.value);
 }
 
-function editFriend(f) {
-  const dialog = document.getElementById('friend-dialog');
-  document.getElementById('friend-title').textContent = `Sharing with ${f.label}`;
-  document.getElementById('friend-name').value = f.label;
-  document.getElementById('friend-share-title').textContent = `Your players ${f.label} gets`;
-  document.getElementById('friend-receive-title').textContent = `${f.label}'s players to add to your Home Assistant`;
-  const mine = [...new Set([...(state.players || []), ...f.shared])];
-  checkList(document.getElementById('friend-share'), mine, f.shared);
-  document.getElementById('friend-share-empty').hidden = mine.length !== 0;
-  document.getElementById('friend-gamertags').checked = f.share_gamertags;
-  checkList(document.getElementById('friend-receive'), f.offered, f.accepted, f.new);
-  document.getElementById('friend-receive-empty').hidden = f.offered.length !== 0;
-  document.getElementById('friend-libraries').checked = f.libraries;
+// Opens a dialog and saves what it returns when Save is selected.
+function openDialog(id, collect, f) {
+  const dialog = document.getElementById(id);
   dialog.addEventListener('close', async () => {
     if (dialog.returnValue !== 'save') return;
-    try {
-      state = await api(`api/friends/${f.id}/update`, {
-        label: document.getElementById('friend-name').value,
-        shared: checked(document.getElementById('friend-share')),
-        share_gamertags: document.getElementById('friend-gamertags').checked,
-        accepted: checked(document.getElementById('friend-receive')),
-        libraries: document.getElementById('friend-libraries').checked,
-      });
-      render();
-    } catch (err) { showError(err.message); }
+    try { state = await api(`api/friends/${f.id}/update`, collect()); render(); }
+    catch (err) { showError(err.message); }
   }, {once: true});
   dialog.returnValue = '';
   dialog.showModal();
+}
+
+function editSending(f) {
+  document.getElementById('send-title').textContent = `Sending to ${f.label}`;
+  document.getElementById('send-intro').textContent = `Select which of your players ${f.label} gets.`;
+  const mine = [...new Set([...(state.players || []), ...f.shared])];
+  const list = document.getElementById('send-players');
+  checkList(list, mine, f.shared);
+  document.getElementById('send-empty').hidden = mine.length !== 0;
+  const gamertags = document.getElementById('send-gamertags');
+  gamertags.checked = f.share_gamertags;
+  openDialog('send-dialog', () => ({shared: checked(list), share_gamertags: gamertags.checked}), f);
+}
+
+function editReceiving(f) {
+  document.getElementById('receive-title').textContent = `Receiving from ${f.label}`;
+  document.getElementById('receive-intro').textContent =
+    `Select which of ${f.label}'s players to add to your Home Assistant.`;
+  const list = document.getElementById('receive-players');
+  checkList(list, f.offered, f.accepted, f.new);
+  document.getElementById('receive-empty').hidden = f.offered.length !== 0;
+  const libraries = document.getElementById('receive-libraries');
+  libraries.checked = f.libraries;
+  openDialog('receive-dialog', () => ({accepted: checked(list), libraries: libraries.checked}), f);
 }
 
 document.getElementById('friend-invite-form').addEventListener('submit', async (event) => {

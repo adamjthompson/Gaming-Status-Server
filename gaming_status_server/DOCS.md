@@ -22,10 +22,10 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 1. **Install the app** and start it.
 2. **Create a tunnel to port 8765.** With the Cloudflared app for Home Assistant, add a public hostname such as `gaming.example.com` with the service `http://homeassistant:8765`. If that doesn't connect, use your Home Assistant machine's IP address in place of `homeassistant`. Point the tunnel at port **8765 only**, never at the app's web UI.
 3. **Set the Public URL** option to the tunnel's address, such as `https://gaming.example.com`, and restart the app.
-4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar), enter a name for the device, and choose **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
+4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Devices → Invite a device**, enter a name for the device and choose **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
 5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
 
-Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost.
+Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open invites** in the same section, where you can cancel them.
 
 ## Options
 
@@ -80,24 +80,29 @@ This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's
 
 **Adding a friend**
 
-1. Under **Friends**, enter your friend's name and select **Invite a friend**. Send them the link. It works once, and only until it expires.
-2. Your friend pastes it into **Connect to a friend** in their Server's web UI, with your name, and selects **Connect to a friend**.
+Only one of you needs a public URL: the one who sends the invite.
+1. Under **Friends → Add a friend → Invite someone**, enter your friend's name and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open invites** in the Friends section.
+2. Your friend pastes it under **Use an invite you received** in their Server's web UI, with your name, and selects **Connect**.
 
-**Choosing what's shared.** Select the gear button on a friend's row:
-- **Your players they get:** different friends can get different players. Nothing is shared until you select a player.
+Each friend then has a card showing whether they're **Online**, who invited whom, and two lines: what you're sending them (**↑**) and what you're receiving from them (**↓**).
+
+**Choosing what you send.** Select **Choose…** on the **↑ Sending to** line:
+- **Your players:** different friends can get different players. Nothing is shared until you select a player. A player your friend hasn't added yet shows "(not added by them yet)".
 - **Share gamertags:** off by default. When it's off, account names on each platform and Discord pictures are removed.
-- **Their players to add to your Home Assistant:** a player they've just started sharing is marked **New**, and isn't added until you select it.
+
+**Choosing what you receive.** Select **Choose…** on the **↓ Receiving from** line:
+- **Their players:** a player they've just started sharing is marked **New**, and isn't added to your Home Assistant until you select it.
 - **Include their game libraries:** libraries are the largest part. Leave this off to add their players without their libraries. Libraries are sent again only when they change, and a library's artwork is shown from its public address, not downloaded.
 
 What's shared for each player is what Gaming Status shows for them: their current game, each platform's sensor, play history, achievements, and artwork, with the same filtering as the public page. Your friend's Gaming Status downloads game artwork from where yours got it, or uses its own copy; custom artwork and avatars are sent through the Servers. Credentials, account IDs, and parental controls are never shared. Your friends' players are never passed on to your other friends, and never appear on your public page.
 
 **Only what changed is sent.** A sensor is sent again only when it changes. After either Server restarts or the connection drops, only what changed meanwhile is sent. Each friend can store at most 128 MiB on your broker; past that, nothing new from them is stored, and the Server's log says so.
 
-**Online or Offline.** Each friend's row shows whether their Server is connected to yours right now. In Home Assistant, Gaming Status adds a connectivity sensor for each friend, such as `binary_sensor.gaming_status_friend_alex`, for dashboards and automations. While a friend is offline, their players' sensors are unavailable.
+**Online or Offline.** Each friend's card shows whether their Server is connected to yours right now. In Home Assistant, Gaming Status adds a connectivity sensor for each friend, such as `binary_sensor.gaming_status_friend_alex`, for dashboards and automations. While a friend is offline, their players' sensors are unavailable.
 
 **Pause and Remove.** **Pause** stops sharing both ways for now and keeps your choices. If your friend connects to you, their Server reconnects within about a minute after you resume. **Remove** ends it on both sides: each of you stops receiving the other's players, and sharing again needs a new invite.
 
-**Testing on your own.** You can link your Server to itself: create a friend invite, then paste it into **Connect to a friend** on the same Server. You get two rows, one for each side, and can share a test player with yourself.
+**Testing on your own.** You can link your Server to itself: create a friend invite, then paste it under **Use an invite you received** on the same Server. You get two cards labeled **This Server (test)**, one for each end of the link: "You invited them" is the end that sent the invite, and "They invited you" is the end that used it. Send a test player on one card, and select it under **Receiving from** on the other. While the test link exists, that player also counts a second time in Players Online.
 
 ## Security
 

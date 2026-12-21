@@ -71,3 +71,18 @@ def test_only_hashes_are_stored(store, tmp_path):
         raw += wal.read_bytes()
     assert code.encode() not in raw
     assert token.encode() not in raw
+
+
+def test_self_links_pair_both_ends_of_a_link_to_this_server(store):
+    # Another Server's friend: only one end is in this database.
+    _, other_code = store.create_friend_invite("Alex", 24, NOW)
+    alex, _ = store.redeem_friend_invite(format_code(other_code), NOW)
+    jo = store.add_guest_friend("Jo", "https://jo.example.com", "gssf_somebody-elses-key", NOW)
+    assert store.self_links() == {}
+
+    # This Server using its own invite: both ends are here.
+    _, code = store.create_friend_invite("Me", 24, NOW)
+    host, key = store.redeem_friend_invite(format_code(code), NOW)
+    guest = store.add_guest_friend("Me too", "https://gaming.example.com", key, NOW)
+    assert store.self_links() == {host.id: guest.id, guest.id: host.id}
+    assert alex.id not in store.self_links() and jo.id not in store.self_links()

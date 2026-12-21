@@ -613,6 +613,22 @@ class Store:
         row = self._db.execute("SELECT key FROM friends WHERE id = ? AND role = 'guest'", (friend_id,)).fetchone()
         return row["key"] if row else None
 
+    def self_links(self) -> dict[str, str]:
+        """Friends that are this Server linked to itself, for testing: each
+        end's id mapped to the other end's. The guest end keeps the key and
+        the host end its hash, so both are found in this one database."""
+        hosts = {
+            row["key_hash"]: row["id"]
+            for row in self._db.execute("SELECT id, key_hash FROM friends WHERE role = 'host' AND key_hash IS NOT NULL")
+        }
+        pairs: dict[str, str] = {}
+        for row in self._db.execute("SELECT id, key FROM friends WHERE role = 'guest' AND key IS NOT NULL"):
+            host_id = hosts.get(hash_secret(row["key"]))
+            if host_id:
+                pairs[row["id"]] = host_id
+                pairs[host_id] = row["id"]
+        return pairs
+
     def get_friend(self, friend_id: str) -> Friend | None:
         row = self._db.execute("SELECT * FROM friends WHERE id = ?", (friend_id,)).fetchone()
         return self._friend(row) if row else None
