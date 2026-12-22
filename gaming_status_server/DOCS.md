@@ -15,6 +15,7 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 ## Requirements
 
 - Home Assistant with an MQTT broker app (such as Mosquitto) and the [Gaming Status](https://github.com/adamjthompson/Gaming-Status) integration.
+- Gaming Status 2026.12.11 or later for choosing a **Player** on invites, approving devices from **Settings → Repairs**, and sharing players with friends.
 - A way for remote devices to reach the Server. A **Cloudflare Tunnel** is recommended: it's free, needs no open ports, and works behind CGNAT. It needs a domain name managed by Cloudflare. [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) works too.
 
 ## Setup
@@ -22,7 +23,7 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 1. **Install the app** and start it.
 2. **Create a tunnel to port 8765.** With the Cloudflared app for Home Assistant, add a public hostname such as `gaming.example.com` with the service `http://homeassistant:8765`. If that doesn't connect, use your Home Assistant machine's IP address in place of `homeassistant`. Point the tunnel at port **8765 only**, never at the app's web UI.
 3. **Set the Public URL** option to the tunnel's address, such as `https://gaming.example.com`, and restart the app.
-4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Devices → Invite a device**, enter a name for the device and choose **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
+4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Devices → Invite a device**, enter a name for the device and select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
 5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
 
 Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open invites** in the same section, where you can cancel them.
@@ -31,10 +32,10 @@ Each invite works once and only for a limited time. An invite's code and link ar
 
 | Option | What it does |
 |---|---|
-| **Public URL** | The address remote devices use, such as `https://gaming.example.com`. Invite links and QR codes are built from it. Without it, invites show only a code. |
+| **Public URL** | The address remote devices use, such as `https://gaming.example.com`. Invite links and QR codes are built from it, and friends' Servers connect to it. Without it, device invites show only a code, and you can't create friend invites. |
 | **Invite lifetime** | Hours an invite works before it expires (1–168, default 24). |
 | **Approve new devices** | A newly paired device waits until you approve it in the web UI before it can report. |
-| **Visitor address header** | How the Server finds each visitor's real address behind your tunnel, for limiting wrong invite codes. `cloudflare` (the default) for a Cloudflare Tunnel; `x_forwarded_for` for Tailscale Funnel or a reverse proxy such as nginx, Caddy, or Traefik; `none` if nothing is in front of the Server. With the wrong setting, every visitor can look like the same address, or a visitor can pretend to be many. |
+| **Visitor address header** | How the Server finds each visitor's real address behind your tunnel, for its limits on each visitor: wrong invite codes, unfinished connections, and public page requests. `cloudflare` (the default) for a Cloudflare Tunnel; `x_forwarded_for` for Tailscale Funnel or a reverse proxy such as nginx, Caddy, or Traefik; `none` if nothing is in front of the Server. With the wrong setting, every visitor can look like the same address, or a visitor can pretend to be many. |
 | **Public page** | Serve Gaming Status's public page at the Server's public URL. Off by default. See [Public page](#public-page). |
 | **Home Assistant URL** | Where the Server fetches the public page from. Leave blank for Home Assistant on this machine (`http://homeassistant:8123`). Set it only if Home Assistant uses HTTPS itself (`https://homeassistant:8123`) or a different port. |
 | **Log level** | How much the app writes to its log. |
@@ -44,10 +45,12 @@ Each invite works once and only for a limited time. An invite's code and link ar
 The web UI lists every paired device with its status:
 
 - **Online** or **Offline**: whether it's connected right now.
-- **Waiting for approval**: paired, but waiting for you to choose **Approve**. This happens when **Approve new devices** is on, or when the device takes over an existing sensor (see below).
-- **Paused**: stopped for now with the **Pause** button. The buttons on each device are icons: hover over one to see its name. Its sensor shows Offline, and it keeps its pairing and its name. **Resume** lets it report again: it reconnects by itself within about a minute, with no new invite. The same button switches between **Pause** and **Resume**.
+- **Waiting for approval**: paired, but waiting for you to select **Approve**. This happens when **Approve new devices** is on, or when the device takes over an existing sensor (see below).
+- **Paused**: stopped for now with the **Pause** button. Its sensor shows Offline, and it keeps its pairing and its name. **Resume** lets it report again: it reconnects by itself within about a minute, with no new invite. The same button switches between **Pause** and **Resume**.
 - **Revoked**: cut off for good. Revoking takes effect right away, and the device needs a new invite to reconnect. You can also choose to remove its sensor, its update entity, and its Ubisoft data from Home Assistant. With Gaming Status 2026.12.11 or later, the sensor is also taken off its player, and the player's play history is kept. Leave that off if the computer now reports over MQTT. Use it when a device is lost or its pairing can't be trusted; use **Pause** to stop a device for a while. A revoked device stays listed for 30 days, then is removed automatically. **Remove** clears it sooner.
 - **Uses the name of an existing sensor**: shown with **Waiting for approval** when the device reports as a sensor Home Assistant already has, such as a computer that used to connect over MQTT. Approve it only if that's the computer you expect. After approval, selecting the ⓘ next to its status opens a line below the device saying it replaced that sensor.
+
+**Pause** (or **Resume**), **Rename**, and **Revoke** are icon buttons: hover over one to see its name. **Approve** and **Remove** are text buttons.
 
 **Sensor** is the device's sensor, such as `gsa_voidbox` for `sensor.gsa_voidbox`. Two devices can't use the same sensor.
 
@@ -70,13 +73,13 @@ The Server's bare address, `https://gaming.example.com/`, also opens the page, s
 
 Gaming Status still decides everything about the page: which players appear, what's filtered out, the layout, the theme, and the private link key. The Server passes on only the page's own addresses: the page, its data and scripts, cached artwork in `/local/gaming_status_cache/`, image overrides in `/local/gaming_status/`, and gamerpics. The rest of Home Assistant, including the rest of `/local/`, isn't reachable through the Server. Artwork paths must be image files.
 
-The Server limits each visitor to 120 requests a minute for the page, its data, and its scripts, and 1,200 a minute for images, since a game library can show hundreds of covers. It keeps short-lived copies of the page (10 seconds), its data (30 seconds), scripts and versioned artwork (a day), other artwork (10 minutes), and avatars and gamerpics (30 seconds), so Home Assistant sees only a few requests, however many people are watching. The web UI shows **Public page on** next to the version, an **Open public page** button, and a warning if the Server can't reach Home Assistant. If Gaming Status's page needs its private link, the Server doesn't have the key, so the web UI asks you to use the link in Gaming Status's settings instead of showing the button.
+The Server limits each visitor to 120 requests a minute for the page, its data, and its scripts, and 1,200 a minute for images, since a game library can show hundreds of covers. It keeps short-lived copies of the page (10 seconds), its data (30 seconds), scripts and versioned artwork (a day), other artwork (10 minutes), and avatars and gamerpics (30 seconds), so Home Assistant sees only a few requests, however many people are watching. Requests for the page and its data that those copies can't answer go to Home Assistant, and are limited to 30 a minute for each visitor and 90 a minute for all visitors together. The web UI shows **Public page on** next to the version, an **Open public page** button, and a warning if the Server can't reach Home Assistant. If Gaming Status's page needs its private link, the Server doesn't have the key, so the web UI asks you to use the link in Gaming Status's settings instead of showing the button.
 
 ## Friends
 
 Share your Gaming Status players with friends who also run Gaming Status Server, and add theirs to your Home Assistant. It works both ways over one connection, and only one of you needs a public URL: a friend behind CGNAT without a tunnel can still connect to you. Two friends who both have no public URL can't link.
 
-This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's MQTT broker, and Gaming Status Server 0.6.4 or later on both sides.
+This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's MQTT broker.
 
 **Adding a friend**
 
@@ -84,7 +87,7 @@ Only one of you needs a public URL: the one who sends the invite.
 1. Under **Friends → Add a friend → Invite someone**, enter your friend's name and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open invites** in the Friends section.
 2. Your friend pastes it under **Use an invite you received** in their Server's web UI, with your name, and selects **Connect**.
 
-Each friend then has a card showing whether they're **Online**, who invited whom, and two lines: what you're sending them (**↑**) and what you're receiving from them (**↓**).
+Each friend then has a card showing whether they're **Online**, who invited whom, and two lines: what you're sending them (**↑**) and what you're receiving from them (**↓**). While they're offline, the card also says when they last connected (**Last connected**). **Rename** changes the name you gave them.
 
 **Choosing what you send.** Select **Choose…** on the **↑ Sending to** line:
 - **Your players:** different friends can get different players. Nothing is shared until you select a player. A player your friend hasn't added yet shows "(not added by them yet)".
@@ -96,17 +99,17 @@ Each friend then has a card showing whether they're **Online**, who invited whom
 
 What's shared for each player is what Gaming Status shows for them: their current game, each platform's sensor, play history, achievements, and artwork, with the same filtering as the public page. Your friend's Gaming Status downloads game artwork from where yours got it, or uses its own copy; custom artwork and avatars are sent through the Servers. Credentials, account IDs, and parental controls are never shared. Your friends' players are never passed on to your other friends, and never appear on your public page.
 
-**Only what changed is sent.** A sensor is sent again only when it changes. After either Server restarts or the connection drops, only what changed meanwhile is sent. Each friend can store at most 128 MiB on your broker; past that, nothing new from them is stored, and the Server's log says so.
+**Only what changed is sent.** A sensor is sent again only when it changes. After either Server restarts or the connection drops, only what changed meanwhile is sent. Each friend can store at most 128 MiB on your broker; past that, nothing new from them is stored, and the Server's log says so. Each friend can also store at most 5,000 images, and 200 sensors for each player; past those, new ones aren't stored.
 
 **Online or Offline.** Each friend's card shows whether their Server is connected to yours right now. In Home Assistant, Gaming Status adds a connectivity sensor for each friend, such as `binary_sensor.gaming_status_friend_alex`, for dashboards and automations. While a friend is offline, their players' sensors are unavailable.
 
-**Pause and Remove.** **Pause** stops sharing both ways for now and keeps your choices. If your friend connects to you, their Server reconnects within about a minute after you resume. **Remove** ends it on both sides: each of you stops receiving the other's players, and sharing again needs a new invite.
+**Pause and Remove.** **Pause** stops sharing both ways for now and keeps your choices. If your friend connects to you, their Server reconnects within about a minute after you resume. **Remove** ends it on both sides: each of you stops receiving the other's players, and sharing again needs a new invite. If your friend removes you, their card shows **Removed you** and says "They removed you as a friend. Remove them here too." Select **Remove** to clear the card.
 
 **Testing on your own.** You can link your Server to itself: create a friend invite, then paste it under **Use an invite you received** on the same Server. You get two cards labeled **This Server (test)**, one for each end of the link: "You invited them" is the end that sent the invite, and "They invited you" is the end that used it. Send a test player on one card, and select it under **Receiving from** on the other. While the test link exists, that player also counts a second time in Players Online.
 
 ## Security
 
-- Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests, paired devices, and friends' Servers, nothing else. Don't forward it on your router.
+- Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests, paired devices, and friends' Servers, and answers `/healthz`. With **Public page** on, it also serves the public page. Nothing else is reachable on it. Don't forward it on your router.
 - The web UI is only reachable through Home Assistant, which handles login.
 - With **Public page** on, only the public page's own addresses are passed on to Home Assistant, and only for reading. Images opened directly can't run scripts.
 - Each device may only report its own sensor and update entity, using exactly the topics and template Gaming Status Agent uses. It can't add other entities, change other devices' sensors, or reach any other part of Home Assistant.
@@ -138,4 +141,7 @@ The web UI is at `http://localhost:8097` on the computer running it. It has no l
 | A device keeps disconnecting | The app's log says why. "Can't reach the MQTT broker" means the broker app isn't running. |
 | The public page says "The page isn't available right now." | The Server couldn't reach Home Assistant. The web UI's warning and the app's log say why. Check that Home Assistant is running, and the **Home Assistant URL** option if you set one. |
 | The public page says "Not found" | Gaming Status's page is off, no player has **Show on public page** on, or the private link key is missing or wrong. Copy the link from Gaming Status's public page settings and change only its address. |
+| The public page says "The page is busy. Try again in a minute." | Many visitors at once, or one visitor making many requests the Server can't answer from its copies. Wait a minute, then reload the page. |
+| "Set the Server's public URL first: your friend's Server connects to it." | Set the **Public URL** option in the app's configuration, and restart the app. Then create the friend invite again. |
+| The app's log says "Your friend's Gaming Status Server is a different version. Update both." | Update both Servers to the latest version. |
 | No sensor in Home Assistant | The device must connect once after pairing. Check that it shows **Online** in the web UI. |

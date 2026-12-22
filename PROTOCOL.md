@@ -50,6 +50,7 @@ Tell the user it's waiting for approval, and keep the token.
 |---|---|---|
 | 400 | `invalid_code` | Wrong, used, or expired code. These are deliberately indistinguishable. |
 | 409 | `profile_in_use` | Another active device reports as this profile. |
+| 408 | `timeout` | The request body took more than 10 seconds to arrive. Try again. |
 | 409 | `profile_mismatch` | The invite names a device (`sensor.gsa_<profile>`), and this device reports as another one. The invite isn't used up: show the message, which names the expected sensor, and let the user change the device name and try again. |
 | 429 | `too_many_attempts` | Too many wrong codes. Wait for `Retry-After` seconds. |
 | 503 | `busy` | Too many unfinished requests from this address or overall. Wait for `Retry-After` seconds, then try again. |
@@ -78,7 +79,7 @@ The first message must be `hello`, within 10 seconds. Connections that haven't s
 }
 ```
 
-The token can be sent as `Authorization: Bearer gss_…` on the upgrade request instead. The hello may be at most 160 KiB; a larger one is refused with `bad_request` before it's read. `will` is the same last will the client would give an MQTT broker, and its topic must be the device's sensor state, `homeassistant/sensor/gsa_<profile>/state` (0.6.4). The Server publishes it whenever the connection ends without a `bye`: a dropped network, a missed heartbeat, a revoke, a Server restart, or the Server process dying (the broker then publishes it itself), or the owner pausing the device. To change the will, reconnect.
+The token can be sent as `Authorization: Bearer gss_…` on the upgrade request instead. The hello may be at most 160 KiB; a larger one is refused with `bad_request` before it's parsed. `will` is the same last will the client would give an MQTT broker, and its topic must be the device's sensor state, `homeassistant/sensor/gsa_<profile>/state` (0.6.4). The Server publishes it whenever the connection ends without a `bye`: a dropped network, a missed heartbeat, a revoke without **Also remove** (with it, the device's topics are cleared instead), a Server restart, the Server process dying (the broker then publishes it itself), or the owner pausing the device. To change the will, reconnect.
 
 The Server answers:
 
@@ -90,7 +91,7 @@ The Server answers:
 
 `limits` (from 0.5.0) are the sending limits under [Sending speed](#sending-speed). Ignore fields you don't know.
 
-If the Server refuses the hello, it sends `{"type": "error", "code": "…", "message": "…"}` instead, then closes with one of the codes below. Show the message to the user. The codes are `unauthorized`, `pending_approval`, `paused`, `unsupported_protocol`, `bad_request`, and `broker_unavailable`.
+If the Server refuses the hello, it sends `{"type": "error", "code": "…", "message": "…"}` instead, then closes with one of the codes below. Show the message to the user. The codes are `unauthorized`, `pending_approval`, `paused`, `unsupported_protocol`, `bad_request`, `forbidden` (a will that isn't the device's sensor state, or that breaks one of the rules under Topics), and `broker_unavailable`.
 
 **After every welcome**, publish your discovery configs and current state again, and subscribe again, as you would after an MQTT reconnect. The Server keeps nothing between connections.
 
@@ -106,8 +107,7 @@ If the Server refuses the hello, it sends `{"type": "error", "code": "…", "mes
 
 `ack` looks like `{"type": "ack", "id": 7}`. A refused message gets `{"type": "error", "id": 7, "code": "forbidden", "message": "…"}`, and the connection stays open. Error codes:
 
-- `forbidden`: the topic isn't the device's own, or the payload breaks one of the rules under Topics.
-- `too_large`: the payload is over the limit for that topic (see Topics).
+- `forbidden`: the topic isn't the device's own, the payload is over the size limit for that topic, or the payload breaks one of the rules under Topics.
 - `quota`: the device has stored too much on the broker (see Topics).
 - `bad_request`, `too_many_subscriptions` (at most 16).
 
@@ -123,7 +123,7 @@ Messages from one device are relayed in order, so a status change sent during a 
 {"type": "message", "topic": "homeassistant/update/gsa_bob/install", "payload": "install", "encoding": "utf-8", "retain": false}
 ```
 
-`retain` is true for a message the broker had stored, rather than one sent just now. Ignore retained commands: they're leftovers, not someone pressing a button. Servers before 0.1.2 don't send `retain` (or `server` in the welcome); treat a missing `retain` as false.
+`retain` is true for a message the broker had stored, rather than one sent just now. Ignore retained commands: they're leftovers, not someone selecting a button. Servers before 0.1.2 don't send `retain` (or `server` in the welcome); treat a missing `retain` as false.
 
 ### Heartbeat
 
@@ -137,7 +137,7 @@ The Server sends a WebSocket ping every 30 seconds (`heartbeat` in the welcome) 
 | 4003 | Waiting for approval | Retry every minute or so. |
 | 4004 | Replaced by a newer connection from the same device | Don't reconnect from this one. |
 | 4005 | Revoked | Stop. Tell the user to pair again. |
-| 4006 | Protocol error (no or bad hello, unsupported protocol, will outside the namespace) | Stop and log it. Retrying won't help. |
+| 4006 | Protocol error (no or bad hello, unsupported protocol, or a will that isn't the device's sensor state) | Stop and log it. Retrying won't help. |
 | 4007 | Paused by the Server's owner. The device keeps its token. | Retry every minute or so. It connects again once the owner resumes it. |
 | 4010 | The Server can't reach the MQTT broker | Retry with backoff. |
 | 1001 | The Server is shutting down | Retry with backoff. |
@@ -188,7 +188,7 @@ homeassistant/update/gsa_<profile>/…
 gaming_status_agent/<profile>/…
 ```
 
-`<profile>` is the device name, sanitized the way the Agent's `sanitize_topic_part` does it: lower case, characters other than `a-z`, `0-9` and `_` replaced with `_`, leading and trailing `_` removed, and `user` if empty. The Server applies the same rule to `device.profile` when pairing. Use the same device name as before, and an Agent that switches from direct MQTT keeps its Home Assistant sensor.
+`<profile>` is the device name, sanitized the way the Agent's `sanitize_topic_part` does it: lower case, characters other than `a-z`, `0-9`, and `_` replaced with `_`, leading and trailing `_` removed, and `user` if empty. The Server applies the same rule to `device.profile` when pairing. Use the same device name as before, and an Agent that switches from direct MQTT keeps its Home Assistant sensor.
 
 The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/config` and `homeassistant/update/gsa_<profile>/config`). They're the only two a device may publish: Home Assistant would read a topic such as `homeassistant/update/gsa_<profile>/x/config` as another entity, so any other `homeassistant/…/config` topic is refused, even empty (0.6.4).
 
@@ -214,12 +214,14 @@ The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/co
 
 State payloads are checked too:
 
-- **Sensor state** (`homeassistant/sensor/gsa_<profile>/state`): if it's a JSON object, it can't set `entity_picture`.
+- **Sensor state** (`homeassistant/sensor/gsa_<profile>/state`, and any other topic under `homeassistant/sensor/gsa_<profile>/` but its config): if it's a JSON object, it can't set a link or a picture: `entity_picture`, `configuration_url`, `release_url`, `via_device`, `via_device_id`, and their abbreviated forms are refused, whatever their case.
 - **Update state** (`homeassistant/update/gsa_<profile>/state`): a JSON object with only `installed_version`, `latest_version`, `title`, `release_summary`, `release_url`, `in_progress`, and `update_percentage`. `release_url` must start with `https://github.com/adamjthompson/Gaming-Status-Agent/`, and `title` and `release_summary` can't contain links.
 
 Size limits per payload: 16 KiB for discovery configs, 64 KiB for other `homeassistant/…` topics, 256 KiB for Ubisoft icons, and 1 MiB for anything else under `gaming_status_agent/<profile>/`.
 
 Retained messages stay on the broker, so each device may keep at most 20,000 retained topics and 256 MiB in all. A retained empty payload removes a topic and frees its space.
+
+Topics may be at most 256 characters, and can't contain `+`, `#`, or NUL, in publishes and subscriptions alike.
 
 An empty payload (removing an entity) is always allowed.
 
@@ -260,7 +262,7 @@ Two Servers can share their owners' Gaming Status players with each other. Only 
 1. The host's web UI creates a friend invite: a code like device invites, as a link `https://<host>/friend/XXXX-XXXX`. It works once and expires after the **Invite lifetime**.
 2. The guest's Server sends `POST /api/v1/friend/pair` to the host with `{"code": "XXXX-XXXX", "version": "0.6.0"}`. The host answers `{"protocol": 2, "key": "gssf_…", "websocket": "/api/v1/friend"}` (`1` before 0.6.5, which nothing reads). The guest reads at most 16 KiB of the answer. Wrong codes are rate limited the same way as device pairing, with a limit of their own. The host stores only the key's hash, and the guest stores the key.
 3. The guest opens the WebSocket at `/api/v1/friend` with the header `Authorization: Bearer gssf_…`, and sends `{"type": "hello", "protocol": 2, "version": "…"}`. The host answers `{"type": "welcome", "protocol": 2, "version": "…"}`. The guest reconnects by itself, with backoff, whenever the link drops.
-   - The host checks the key before it accepts the connection. Without a valid key, the connection may only carry messages of up to 4 KiB, without compression, so it can't make the host hold or read megabytes. With protocol 1 (0.6.0 to 0.6.3), the key was in the hello; a host on 0.6.4 or later answers that with `unsupported_protocol`, so both Servers need 0.6.4 or later.
+   - The host checks the key before it accepts the connection. Without a valid key, the connection may only carry messages of up to 4 KiB, without compression, so it can't make the host hold or read megabytes. A protocol 1 hello, which carried the key in the hello, is answered with `unsupported_protocol`.
    - A friend that left (removed this side) can't connect again with its old key.
 4. If the guest removes the host while their link is down, it sends `POST /api/v1/friend/leave` with `{"key": "gssf_…"}`, so the host finds out.
 
@@ -295,3 +297,4 @@ Each side enforces its own choices and doesn't rely on the other to filter anyth
 | 4005 | Removed by the other side. | Stops, and shows **Removed you**. |
 | 4006 | No hello in time, or an unsupported protocol (the `error` message says which). | Reconnects, with backoff. |
 | 4007 | Paused by the host. | Retries about once a minute. |
+| 1001 | The host is shutting down. | Reconnects, with backoff. |

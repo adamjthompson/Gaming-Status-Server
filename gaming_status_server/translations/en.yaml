@@ -4,7 +4,8 @@ configuration:
     description: >-
       The address remote devices use to reach this server, such as
       https://gaming.example.com: your Cloudflare Tunnel or other public
-      hostname. Invite links and QR codes are built from it.
+      hostname. Invite links and QR codes are built from it, and friends'
+      Servers connect to it, so friend invites need it.
   invite_hours:
     name: Invite lifetime
     description: >-
@@ -19,7 +20,8 @@ configuration:
     name: Visitor address header
     description: >-
       How the server finds each visitor's real address behind your tunnel,
-      for limiting wrong invite codes. cloudflare for a Cloudflare Tunnel,
+      for its limits on each visitor: wrong invite codes, unfinished
+      connections, and public page requests. cloudflare for a Cloudflare Tunnel,
       x_forwarded_for for Tailscale Funnel or a reverse proxy such as nginx,
       Caddy, or Traefik, or none if nothing is in front of the server.
   public_page:
