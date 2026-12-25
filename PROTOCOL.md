@@ -240,6 +240,16 @@ These topics are between the Server and the Gaming Status integration, through t
 
 The Server also publishes a discovery config, `homeassistant/sensor/gaming_status_server/waiting_for_approval/config`, for its **Devices waiting for approval** sensor.
 
+To list Agents that report straight to the broker (0.7.0), the Server reads `homeassistant/sensor/+/config`, `homeassistant/sensor/+/state`, and `homeassistant/update/+/state`, and keeps only the `gsa_<profile>` ones. It takes the device name from the sensor config's `device.name`, the game and the following fields from the sensor state, and the installed and latest versions from the update state:
+
+| Sensor state field | Value |
+|---|---|
+| `Agent` | The client, as in `hello`: `windows`, `linux`, `decky`, … |
+| `Agent Version` | The client's version |
+| `Agent Status` | `Running` in every state the client sends while connected, and `Stopped` in its last will and in the final state it sends before disconnecting on purpose. Clients should send it: the state is `Offline` both while idle and once stopped, so without it the Server shows the Agent as **Unknown**. |
+
+Gaming Status Agent 2026.12.8 (Windows 1.7.3, Linux 1.4.3) and Gaming Status for Decky 0.3.3 send these fields, over MQTT and through the Server alike.
+
 Sharing players with friends (0.6.0) adds these, also retained:
 
 | Topic | From | Payload |

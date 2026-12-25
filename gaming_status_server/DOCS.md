@@ -6,7 +6,7 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 
 ## How it works
 
-- Devices at home keep connecting to your MQTT broker directly, as they do today. Nothing changes for them.
+- Devices at home keep connecting to your MQTT broker directly, as they do today. Nothing changes for them, and the web UI lists them too, under [Agents on MQTT](#agents-on-mqtt).
 - A remote device connects to the Server over HTTPS instead, through a tunnel such as Cloudflare Tunnel. The Server passes its reports to your MQTT broker on the same topics the Agent uses, so the Gaming Status integration sees the same sensor either way.
 - You connect a device by sending it an **invite**: a link (or a short code) that works once. There's no broker address or password to share, and you can cut off any device on its own.
 - If a device loses its connection, the Server marks it Offline, as the broker does for a directly connected Agent.
@@ -59,6 +59,22 @@ The web UI lists every paired device with its status:
 **Approval alerts:** the Server adds a **Devices waiting for approval** sensor to Home Assistant, under a **Gaming Status Server** device. Its state is how many devices are waiting, and its `devices` attribute lists their names, so you can use it in automations, for example to send a notification to your phone. Gaming Status 2026.12.11 or later also lists waiting devices in **Settings → Repairs** until you've approved or revoked them. From Gaming Status 2026.12.11, the issue links to this app's web UI, and selecting **Submit** in it approves all the devices it lists.
 
 **Current device name** on an invite (optional) fixes the name the device must report as, and a note under the form says so while it's filled in. Use it when you know the name, especially to move an existing device over: the device can then take over its sensor without waiting for approval, and the invite can't be used for any other sensor. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
+
+### Agents on MQTT
+
+Below the devices, **Agents on MQTT** lists the Agents that report straight to your MQTT broker instead of through the Server, usually computers at home. You don't need to set anything up: the Server reads their sensors from the broker it already uses, so it finds every Agent that reports to that broker, whether or not it belongs to a player. An Agent that reports to a different broker isn't listed. The list appears only when there's an Agent to show.
+
+- **Online**: the Agent is running. The line below says what it's playing, or **Not playing**.
+- **Offline**: the Agent has quit, or lost its connection to the broker.
+- **Unknown**: the Agent is too old to say whether it's running. It needs Gaming Status Agent 2026.12.8 or later (Windows 1.7.3, Linux 1.4.3) or Gaming Status for Decky 0.3.3 or later, which add an `Agent Status` attribute to the sensor. A game it's playing still shows.
+
+**Last seen** is **Now** while the Agent is online, and otherwise when the Server last saw it change. The broker doesn't keep that time, so it shows **—** for an Agent that hasn't changed since the Server started. The ⓘ next to the status shows the computer's name and whether an update is available.
+
+**Move to Server** fills in **Invite a device** with the Agent's name and its **Current device name**, so it keeps its sensor, player, and play history, and takes over the sensor without needing your approval. Select **Create invite** and send the link to that computer. Once it's paired and approved, it's listed with the devices instead.
+
+A sensor that's still on the broker but no longer used, such as one from a computer you've replaced, is listed as **Offline** (or **Unknown**). To remove it, delete its device in Home Assistant under **Settings → Devices & services → MQTT**.
+
+A paired device that's Offline here but **Online** on the broker is reporting over MQTT instead of through this Server. The ⓘ next to its status says so.
 
 ## Public page
 

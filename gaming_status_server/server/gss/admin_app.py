@@ -113,7 +113,12 @@ def create_admin_app(
 
     app = web.Application(client_max_size=64 * 1024, middlewares=[guard])
 
+    agents = link.agents if link else None
+
     def device_json(device: Device) -> dict:
+        online = relay.online(device.id)
+        # Paired, but reporting straight to the broker for now.
+        mqtt = agents.get(device.profile) if agents and not device.revoked and not online else None
         return {
             "id": device.id,
             "label": device.label,
@@ -128,7 +133,8 @@ def create_admin_app(
             "paused": device.paused,
             "revoked_at": device.revoked_at,
             "player": device.player,
-            "online": relay.online(device.id),
+            "online": online,
+            "reporting_over_mqtt": mqtt is not None and mqtt.status() == "online",
         }
 
     def invite_json(invite: Invite) -> dict:
@@ -168,6 +174,7 @@ def create_admin_app(
         return {"id": i.id, "label": i.label, "created_at": i.created_at, "expires_at": i.expires_at}
 
     def status() -> dict:
+        devices = store.devices()
         return {
             "server": {
                 "version": __version__,
@@ -180,7 +187,11 @@ def create_admin_app(
             # Gaming Status's players for the invite form; None until Gaming
             # Status has reported them (older versions don't).
             "players": link.players if link else None,
-            "devices": [device_json(d) for d in store.devices()],
+            "devices": [device_json(d) for d in devices],
+            # Agents reporting to the broker directly; None without the
+            # Home Assistant link. The Server's own devices aren't repeated.
+            "mqtt_agents": agents.as_json(d.profile for d in devices if not d.revoked) if agents else None,
+            "broker_connected": link.connected if link else None,
             "invites": [invite_json(i) for i in store.active_invites(clock())],
             "friends": friends_json() if friends else None,
             "friend_invites": [friend_invite_json(i) for i in store.active_friend_invites(clock())] if friends else [],

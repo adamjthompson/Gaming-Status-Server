@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- **See your Agents on MQTT.** The web UI now also lists the Agents that report straight to your MQTT broker, usually computers at home, under **Devices → Agents on MQTT**. Each shows whether it's online, what it's playing, its Agent version, and whether an update is available. There's nothing to set up: the Server reads them from the broker it already uses.
+- **Online or Offline needs a newer Agent.** Gaming Status Agent 2026.12.8 (Windows 1.7.3, Linux 1.4.3) and Gaming Status for Decky 0.3.3 say whether they're running. Older ones show as **Unknown**, with the game they're playing if there is one.
+- **Move to Server.** Each Agent on MQTT has a **Move to Server** button that fills in an invite for it, so it keeps its sensor and doesn't need your approval.
+- **A paired device reporting over MQTT instead** gets a note behind the ⓘ next to its status.
+
 ## 0.6.5
 
 Performance and clean-up changes from the same review. Nothing changes in how the Server looks or what it shares.

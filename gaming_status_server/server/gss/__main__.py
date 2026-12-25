@@ -17,6 +17,7 @@ from .broker import MqttBroker
 from .config import ConfigError, load_settings
 from .friends import Friends
 from .ha_link import HomeAssistantLink
+from .mqtt_agents import MqttAgents
 from .page_proxy import PageProxy
 from .public_app import create_public_app
 from .relay import Relay
@@ -73,7 +74,8 @@ async def run() -> None:
     page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
     # Its own connection slots, separate from devices'.
     friends = Friends(store, art_folder=settings.data_dir / "shared_art")
-    link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends)
+    link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends,
+                             agents=MqttAgents())
     public = web.AppRunner(create_public_app(
         store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
         page=page, on_paired=link.changed, friends=friends,
