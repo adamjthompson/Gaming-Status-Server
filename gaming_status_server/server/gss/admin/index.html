@@ -46,7 +46,8 @@
   .muted { color: var(--muted); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
   .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
-  .pill.paused { color: var(--muted); border-style: dashed; }
+  .pill.paused, .pill.unknown { color: var(--muted); border-style: dashed; }
+  .playing { font-size: 13px; margin-top: 2px; }
   /* Pause and Resume share one button; a fixed width keeps the row from shifting. */
   button.icon { padding: 6px; line-height: 0; vertical-align: middle; }
   button.icon svg { width: 20px; height: 20px; fill: currentColor; }
@@ -115,7 +116,18 @@
       <tbody></tbody>
     </table>
 
-    <div class="part">
+    <div class="part" id="mqtt-part" hidden>
+      <h3>Agents on MQTT</h3>
+      <p class="muted hint" style="margin:0 0 12px">Agents that report straight to your MQTT broker instead of through
+        this Server, usually at home. Select <b>Move to Server</b> for one that should also report from outside your home.</p>
+      <p class="warning" id="mqtt-note" hidden></p>
+      <table id="mqtt-agents" hidden>
+        <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Sensor</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="part" id="invite-part">
       <h3>Invite a device</h3>
       <form id="invite-form">
         <input type="text" id="invite-label" maxlength="60" placeholder="Example: Sam's Laptop" aria-label="Who the invite is for">
@@ -269,7 +281,7 @@ async function api(path, body) {
 
 // Revoked devices are removed automatically after this many days (see store.py).
 const REVOKED_KEEP_DAYS = 30;
-// Devices whose ⓘ note is open; kept across the 10-second refresh.
+// Devices and Agents whose ⓘ note is open; kept across the 10-second refresh.
 const openNotes = new Set();
 const NEW_PLAYER = '\u0000new';
 let shownPlayers = null;
@@ -443,6 +455,7 @@ function render() {
           'warning'));
       }
     }
+    if (d.reporting_over_mqtt) notes.push('Reporting straight to your MQTT broker instead of this Server.');
     if (d.revoked && d.revoked_at) {
       notes.push(`Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`);
     }
@@ -502,12 +515,103 @@ function render() {
     if (noteRow) tbody.append(noteRow);
   }
 
+  renderMqttAgents();
+
   renderInvites('device-invites', state.invites, (i) => {
     let invited = i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label;
     if (i.player) invited += i.new_player ? ` · new player ${i.player}` : ` · for ${i.player}`;
     return invited;
   }, (i) => `api/invites/${i.id}/delete`);
   renderFriends();
+}
+
+// The Agent's own rule for turning its device name into the sensor's name
+// (sanitize_topic_part), so Move to Server can check the name it fills in.
+function profileOf(name) {
+  return name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'user';
+}
+
+// Fill in the invite form for an Agent on MQTT. Naming the device lets it
+// take over its own sensor without approval.
+function moveToServer(a) {
+  const name = profileOf(a.name) === a.profile ? a.name : a.profile;
+  document.getElementById('invite-label').value = a.name;
+  document.getElementById('invite-device-name').value = name;
+  updateDeviceNameNote();
+  document.getElementById('invite-part').scrollIntoView({behavior: 'smooth', block: 'start'});
+  document.getElementById('invite-label').focus({preventScroll: true});
+}
+
+// Agents that report to the broker directly. The Server reads their sensors
+// from the broker; Agent Status (Windows 1.7.3, Linux 1.4.3, Decky 0.3.3, and
+// later) says whether one is running, since idle and stopped both show Offline.
+function renderMqttAgents() {
+  const agents = state.mqtt_agents;
+  const part = document.getElementById('mqtt-part');
+  const table = document.getElementById('mqtt-agents');
+  const note = document.getElementById('mqtt-note');
+  const unreachable = state.broker_connected === false;
+  part.hidden = !Array.isArray(agents) || (agents.length === 0 && !unreachable);
+  if (part.hidden) return;
+  note.hidden = !unreachable;
+  note.textContent = agents.length
+    ? 'Can\'t reach the MQTT broker right now, so this list may be out of date.'
+    : 'Can\'t reach the MQTT broker, so Agents on MQTT aren\'t shown.';
+  table.hidden = agents.length === 0;
+  const tbody = table.querySelector('tbody');
+  tbody.replaceChildren();
+  for (const a of agents) {
+    const key = `mqtt:${a.profile}`;
+    const tr = el('tr');
+    tr.append(el('td', a.name));
+    const status = {online: 'Online', offline: 'Offline', unknown: 'Unknown'}[a.status] || 'Unknown';
+    const statusCell = el('td');
+    statusCell.append(el('span', status, `pill ${a.status === 'online' ? 'online' : a.status === 'offline' ? 'offline' : 'unknown'}`));
+    const notes = [];
+    if (a.machine) notes.push(`Computer: ${a.machine}`);
+    if (a.version && a.latest_version && a.version !== a.latest_version) notes.push(`Update available: ${a.latest_version}`);
+    if (a.status === 'unknown') {
+      notes.push('This Agent is too old to say whether it\'s running. Update it to see Online or Offline here.');
+    }
+    let noteRow = null;
+    if (notes.length) {
+      const open = openNotes.has(key);
+      const info = el('button', 'ⓘ', 'info');
+      info.type = 'button';
+      info.setAttribute('aria-label', 'More about this Agent');
+      info.setAttribute('aria-expanded', String(open));
+      info.addEventListener('click', () => {
+        if (openNotes.has(key)) openNotes.delete(key); else openNotes.add(key);
+        render();
+      });
+      statusCell.append(info);
+      if (open) {
+        tr.classList.add('has-note');
+        noteRow = el('tr', null, 'note-row');
+        const cell = el('td');
+        cell.colSpan = 6;
+        for (const text of notes) cell.append(el('div', text, 'hint muted'));
+        noteRow.append(cell);
+      }
+    }
+    // An Agent too old to say may still be playing: its game shows anyway.
+    if (a.game) {
+      statusCell.append(el('div', a.launcher ? `Playing ${a.game} on ${a.launcher}` : `Playing ${a.game}`, 'playing muted'));
+    } else if (a.status === 'online') {
+      statusCell.append(el('div', 'Not playing', 'playing muted'));
+    }
+    tr.append(statusCell);
+    tr.append(el('td', `gsa_${a.profile}`, 'hide-narrow'));
+    tr.append(el('td', [agentName(a.agent) || a.os, a.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
+    tr.append(el('td', a.status === 'online' ? 'Now' : a.seen_at ? ago(a.seen_at) : '—', 'hide-narrow muted'));
+    const actions = el('td', null, 'actions');
+    const move = button('Move to Server', async () => moveToServer(a));
+    move.title = 'Move to Server: fill in an invite for this Agent. It keeps its sensor, without needing your approval.';
+    actions.append(move);
+    tr.append(actions);
+    tbody.append(tr);
+    if (noteRow) tbody.append(noteRow);
+  }
 }
 
 // An "Open invites" table: who each invite is for, when it expires, and Cancel.

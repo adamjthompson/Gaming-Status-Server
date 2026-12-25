@@ -13,10 +13,14 @@
   gaming_status/share/#, gaming_status_server/sharing,
   gaming_status_server/friends...       sharing players with friends
                                         (friends.py)
+  homeassistant/sensor/+/config|state,
+  homeassistant/update/+/state          (read) Agents that report over MQTT,
+                                        for the web UI (mqtt_agents.py)
 
 All retained, so a Home Assistant that starts later still gets them.
 Devices can't publish on any of these: they're outside every device's
-topics (topics.py).
+topics (topics.py). The exception is the Agents' own topics, which the link
+only reads.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from .store import Store
 
 if TYPE_CHECKING:
     from .friends import Friends
+    from .mqtt_agents import MqttAgents
 
 _LOG = logging.getLogger(__name__)
 
@@ -95,8 +100,9 @@ def parse_players(payload: bytes) -> list[str] | None:
 
 class HomeAssistantLink:
     def __init__(self, broker: Broker, store: Store, sleep: Callable = asyncio.sleep, app_slug: str = "",
-                 friends: "Friends | None" = None):
+                 friends: "Friends | None" = None, agents: "MqttAgents | None" = None):
         self._broker = broker
+        self.agents = agents
         self._friends = friends
         if friends is not None:
             friends.on_change = self.changed
@@ -190,6 +196,11 @@ class HomeAssistantLink:
 
                     await session.subscribe(SHARE_PREFIX + "#")
                     await session.subscribe(ART_PREFIX + "+")
+                if self.agents is not None:
+                    from .mqtt_agents import SUBSCRIPTIONS
+
+                    for topic in SUBSCRIPTIONS:
+                        await session.subscribe(topic)
                 reader = asyncio.create_task(self._read(session))
                 try:
                     while True:
@@ -220,8 +231,11 @@ class HomeAssistantLink:
                 await self._sleep(wait)
 
     async def _read(self, session: BrokerSession) -> None:
-        async for topic, payload, _retain in session.messages():
-            if topic == PLAYERS_TOPIC:
+        async for topic, payload, retain in session.messages():
+            if topic.startswith("homeassistant/"):
+                if self.agents is not None:
+                    self.agents.message(topic, payload, retain)
+            elif topic == PLAYERS_TOPIC:
                 players = parse_players(payload)
                 if players is not None:
                     self.players = players
