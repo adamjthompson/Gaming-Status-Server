@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0
+
+- **Clearer names for the lists.** **Devices** is now **Agents**, with two lists named for how each Agent reports: **Server** (paired with this Server) and **MQTT Broker** (reporting straight to your broker, called Agents on MQTT in 0.7.0). **Invite a device** is now **Invite an Agent**. Under **Friends**, **Add a Friend** offers **Invite a Friend** and **Accept an Invite** (were **Invite someone** and **Use an invite you received**), and both sections' invite lists are now **Open Invites**.
+- **Details behind the ⓘ.** What an Agent in the MQTT Broker list is playing moved from under its status to behind the ⓘ, with its update and computer name, so each row takes one line.
+- **Install Agent updates from the web UI.** When an Agent has an update, including a Steam Deck, the ⓘ next to its status turns amber and pulses until you open it, in both lists. For a Windows Agent that can update itself, **Install update** installs it, as the Install button in Home Assistant's **Settings → Updates** does.
+- **See an Agent's diagnostics.** **Diagnostics** asks an online Agent for its Run Diagnostics report and shows it, ready to copy. It isn't saved. Needs Gaming Status Agent 2026.12.9 (Windows 1.7.4, Linux 1.4.4) or Gaming Status for Decky 0.3.4. Each computer can turn it off.
+- **Remove unused Agents.** An Agent in the MQTT Broker list that isn't online has a **Remove** button. Gaming Status takes its sensor off its player and keeps the play history. Then the Server removes the sensor, its update entity, and its Ubisoft data.
+- **The Steam Deck's update entity works through the Server.** Gaming Status for Decky 0.3.4 links its update entity to its own releases, which the Server now accepts.
+
 ## 0.7.0
 
 - **See your Agents on MQTT.** The web UI now also lists the Agents that report straight to your MQTT broker, usually computers at home, under **Devices → Agents on MQTT**. Each shows whether it's online, what it's playing, its Agent version, and whether an update is available. There's nothing to set up: the Server reads them from the broker it already uses.

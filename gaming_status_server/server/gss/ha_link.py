@@ -14,8 +14,14 @@
   gaming_status_server/friends...       sharing players with friends
                                         (friends.py)
   homeassistant/sensor/+/config|state,
-  homeassistant/update/+/state          (read) Agents that report over MQTT,
+  homeassistant/update/+/config|state   (read) Agents that report over MQTT,
                                         for the web UI (mqtt_agents.py)
+  homeassistant/update/gsa_<p>/install  Install, for the web UI's Install
+                                        update button (not retained)
+  gaming_status_agent/<p>/diagnostics/request,
+  gaming_status_agent/+/diagnostics     the web UI's Diagnostics button: a
+                                        request and the Agent's report (not
+                                        retained)
 
 All retained, so a Home Assistant that starts later still gets them.
 Devices can't publish on any of these: they're outside every device's
@@ -28,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 from typing import TYPE_CHECKING, Callable
 
@@ -51,6 +58,16 @@ PLAYERS_TOPIC = "gaming_status/players"
 # From Gaming Status's Repairs issue: approve these waiting devices.
 APPROVE_TOPIC = "gaming_status_server/approve"
 DISCOVERY_TOPIC = "homeassistant/sensor/gaming_status_server/waiting_for_approval/config"
+
+# The Agents' own topics, for the web UI's Agent tools.
+DIAGNOSTICS_REPLIES = "gaming_status_agent/+/diagnostics"
+_DIAGNOSTICS_REPLY = re.compile(r"gaming_status_agent/([a-z0-9_]{1,100})/diagnostics")
+MAX_DIAGNOSTICS = 1024 * 1024 + 4096
+DIAGNOSTICS_SECONDS = 30.0
+# How long Remove listens for an Agent's stored messages before clearing them.
+COLLECT_SECONDS = 2.0
+MAX_COLLECTED = 20_000
+INSTALL_PAYLOAD = b"install"
 
 CHECK_SECONDS = 2.0
 RETRY_SECONDS = (1, 2, 5, 10, 30, 60)
@@ -78,6 +95,28 @@ def discovery_config() -> dict:
             "sw_version": __version__,
         },
     }
+
+
+class LinkError(Exception):
+    """A web UI request the link couldn't carry out; the text is for the user."""
+
+
+def parse_diagnostics(payload: bytes) -> tuple[str, dict] | None:
+    """(request id, result) from an Agent's diagnostics reply. The result is
+    {"report": text} or {"error": code}."""
+    if len(payload) > MAX_DIAGNOSTICS:
+        return None
+    try:
+        data = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+        return None
+    if isinstance(data.get("report"), str):
+        return data["id"], {"report": data["report"]}
+    if isinstance(data.get("error"), str):
+        return data["id"], {"error": data["error"][:40]}
+    return None
 
 
 def parse_players(payload: bytes) -> list[str] | None:
@@ -119,6 +158,12 @@ class HomeAssistantLink:
         self._last_state: bytes | None = None
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
+        # Remove: the stored topics seen so far, by profile.
+        self._collecting: dict[str, set[str]] = {}
+        # Diagnostics: request id -> (profile, future for the reply).
+        self._diagnostics: dict[str, tuple[str, asyncio.Future]] = {}
+        self.collect_seconds = COLLECT_SECONDS
+        self.diagnostics_seconds = DIAGNOSTICS_SECONDS
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._run())
@@ -201,6 +246,7 @@ class HomeAssistantLink:
 
                     for topic in SUBSCRIPTIONS:
                         await session.subscribe(topic)
+                    await session.subscribe(DIAGNOSTICS_REPLIES)
                 reader = asyncio.create_task(self._read(session))
                 try:
                     while True:
@@ -235,6 +281,8 @@ class HomeAssistantLink:
             if topic.startswith("homeassistant/"):
                 if self.agents is not None:
                     self.agents.message(topic, payload, retain)
+            elif topic.startswith("gaming_status_agent/"):
+                self._agent_message(topic, payload, retain)
             elif topic == PLAYERS_TOPIC:
                 players = parse_players(payload)
                 if players is not None:
@@ -248,6 +296,88 @@ class HomeAssistantLink:
                 # Handled: remove the request, so it isn't applied again.
                 await session.publish(APPROVE_TOPIC, b"", 1, True)
                 self.changed()
+
+    def _agent_message(self, topic: str, payload: bytes, retain: bool) -> None:
+        profile = topic.split("/", 2)[1]
+        found = self._collecting.get(profile)
+        if found is not None and retain and payload and len(found) < MAX_COLLECTED:
+            found.add(topic)
+        match = _DIAGNOSTICS_REPLY.fullmatch(topic)
+        if match is None or retain:
+            return
+        reply = parse_diagnostics(payload)
+        if reply is None:
+            return
+        waiting = self._diagnostics.get(reply[0])
+        # Only the Agent that was asked can answer.
+        if waiting is not None and waiting[0] == match.group(1) and not waiting[1].done():
+            waiting[1].set_result(reply[1])
+
+    def _live_session(self) -> BrokerSession:
+        session = self._session
+        if session is None or not self.connected:
+            raise LinkError("Can't reach the MQTT broker. Try again once it's back.")
+        return session
+
+    async def install(self, profile: str) -> None:
+        """Press the Agent's Install button, as Home Assistant's does. Not
+        retained: the Agent ignores stored commands."""
+        await self._live_session().publish(f"homeassistant/update/gsa_{profile}/install", INSTALL_PAYLOAD, 1, False)
+        _LOG.info("Asked sensor.gsa_%s's Agent to install its update", profile)
+
+    async def remove_agent(self, profile: str) -> int:
+        """Remove an Agent's sensor, update entity, and stored data from the
+        broker, after asking Gaming Status to take the sensor off its player.
+        Returns how many of the Agent's own stored topics were cleared."""
+        session = self._live_session()
+        if profile in self._collecting:
+            raise LinkError("Already removing this one.")
+        removed = {"sensor_unique_id": f"gsa_{profile}", "sensor": f"sensor.gsa_{profile}"}
+        await session.publish(REMOVED_PREFIX + profile, json.dumps(removed).encode(), 1, True)
+        # The broker sends the stored messages right after subscribing.
+        everything = f"gaming_status_agent/{profile}/#"
+        found: set[str] = set()
+        self._collecting[profile] = found
+        try:
+            await session.subscribe(everything)
+            await asyncio.sleep(self.collect_seconds)
+        finally:
+            self._collecting.pop(profile, None)
+            try:
+                await session.unsubscribe(everything)
+            except Exception:  # noqa: BLE001 - the clear below matters more
+                pass
+        # Configs first, so Home Assistant removes the entities before their data goes.
+        topics = [
+            f"homeassistant/sensor/gsa_{profile}/config",
+            f"homeassistant/update/gsa_{profile}/config",
+            f"homeassistant/sensor/gsa_{profile}/state",
+            f"homeassistant/update/gsa_{profile}/state",
+            *sorted(found),
+        ]
+        for topic in topics:
+            await session.publish(topic, b"", 1, True)
+        if self.agents is not None:
+            self.agents.forget(profile)
+        _LOG.info("Removed sensor.gsa_%s and %d stored message(s) of an Agent on MQTT", profile, len(found))
+        return len(found)
+
+    async def request_diagnostics(self, profile: str) -> dict:
+        """Ask an Agent for its Run Diagnostics report. Returns {"report":
+        text} or {"error": code}; raises TimeoutError if it doesn't answer.
+        Nothing is kept."""
+        session = self._live_session()
+        if any(asked == profile for asked, _ in self._diagnostics.values()):
+            raise LinkError("A report from this computer is already on its way.")
+        request_id = secrets.token_hex(8)
+        future = asyncio.get_running_loop().create_future()
+        self._diagnostics[request_id] = (profile, future)
+        try:
+            await session.publish(f"gaming_status_agent/{profile}/diagnostics/request",
+                                  json.dumps({"id": request_id}).encode(), 1, False)
+            return await asyncio.wait_for(future, self.diagnostics_seconds)
+        finally:
+            self._diagnostics.pop(request_id, None)
 
     async def _publish_news(self, session: BrokerSession) -> None:
         state = self.state_payload()

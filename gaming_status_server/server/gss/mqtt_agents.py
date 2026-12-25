@@ -8,7 +8,12 @@ Assistant:
   homeassistant/sensor/gsa_<profile>/state    the game, and from Windows
                                               1.7.3 and Linux 1.4.3 on,
                                               Agent Status
-  homeassistant/update/gsa_<profile>/state    installed and latest version
+  homeassistant/update/gsa_<profile>/config   whether it can install updates
+                                              (a command topic: the Windows
+                                              Agent, where it can replace
+                                              itself)
+  homeassistant/update/gsa_<profile>/state    installed and latest version,
+                                              and whether it's installing
 
 These come from whatever can log in to the broker, so every value is
 checked and shortened. Nothing is stored: the broker keeps these messages
@@ -28,10 +33,12 @@ from typing import Callable, Iterable
 SUBSCRIPTIONS = (
     "homeassistant/sensor/+/config",
     "homeassistant/sensor/+/state",
+    "homeassistant/update/+/config",
     "homeassistant/update/+/state",
 )
 
 _TOPIC = re.compile(r"homeassistant/(sensor|update)/gsa_([a-z0-9_]{1,100})/(config|state)")
+_VERSION = re.compile(r"\d+(\.\d+){0,3}")
 _DEVICE_NAME = re.compile(r"Gaming Status Agent \((.*)\)", re.DOTALL)
 
 MAX_AGENTS = 500
@@ -53,6 +60,14 @@ def _known(value: object, limit: int = MAX_TEXT) -> str | None:
     """Like _text, with the Agent's "None" placeholder as None."""
     text = _text(value, limit)
     return None if text in (None, "None") else text
+
+
+def newer(latest: str | None, current: str | None) -> bool:
+    """Whether version latest is newer than current. False when either
+    isn't a plain dotted version."""
+    if not latest or not current or not _VERSION.fullmatch(latest) or not _VERSION.fullmatch(current):
+        return False
+    return tuple(map(int, latest.split("."))) > tuple(map(int, current.split(".")))
 
 
 def _json_object(payload: bytes, limit: int) -> dict | None:
@@ -80,6 +95,9 @@ class MqttAgent:
     agent_status: str | None = None
     installed_version: str | None = None
     latest_version: str | None = None
+    # The update entity has Install: the Agent can replace itself.
+    can_install: bool = False
+    update_in_progress: bool = False
     # When a state arrived live. None for one the broker had stored, whose
     # age isn't known.
     seen_at: float | None = None
@@ -91,6 +109,21 @@ class MqttAgent:
             return "offline"
         return "unknown"
 
+    def version(self) -> str | None:
+        return self.installed_version or self.agent_version
+
+    def update_available(self) -> bool:
+        return newer(self.latest_version, self.version())
+
+    def update_json(self) -> dict:
+        """What the web UI shows about updates, for paired devices too."""
+        return {
+            "latest_version": self.latest_version,
+            "update_available": self.update_available(),
+            "can_install": self.can_install,
+            "update_in_progress": self.update_in_progress,
+        }
+
     def as_json(self) -> dict:
         return {
             "profile": self.profile,
@@ -101,9 +134,9 @@ class MqttAgent:
             "machine": self.machine,
             "os": self.os,
             "agent": self.agent,
-            "version": self.agent_version or self.installed_version,
-            "latest_version": self.latest_version,
+            "version": self.version(),
             "seen_at": self.seen_at,
+            **self.update_json(),
         }
 
 
@@ -119,8 +152,6 @@ class MqttAgents:
         if match is None:
             return False
         kind, profile, leaf = match.groups()
-        if kind == "update" and leaf != "state":
-            return False
         agent = self._agents.get(profile)
         if agent is None:
             if not payload or len(self._agents) >= MAX_AGENTS:
@@ -130,10 +161,12 @@ class MqttAgents:
             self._config(agent, payload)
         elif kind == "sensor":
             self._state(agent, payload, retain)
+        elif leaf == "config":
+            self._update_config(agent, payload)
         else:
             self._update(agent, payload)
         if not agent.has_config and agent.agent_status is None and agent.game is None \
-                and agent.installed_version is None:
+                and agent.installed_version is None and not agent.can_install:
             # Nothing left: the sensor was removed.
             del self._agents[profile]
         return True
@@ -173,17 +206,33 @@ class MqttAgents:
         if not retain:
             agent.seen_at = self._clock()
 
+    def _update_config(self, agent: MqttAgent, payload: bytes) -> None:
+        if not payload:
+            # The update entity was removed, as when the update check is off.
+            agent.can_install = False
+            return
+        data = _json_object(payload, MAX_CONFIG)
+        if data is not None:
+            command = data.get("command_topic", data.get("cmd_t"))
+            agent.can_install = isinstance(command, str) and bool(command)
+
     def _update(self, agent: MqttAgent, payload: bytes) -> None:
         data = _json_object(payload, MAX_STATE) if payload else None
         if data is None:
             if not payload:
                 agent.installed_version = agent.latest_version = None
+                agent.update_in_progress = False
             return
         agent.installed_version = _known(data.get("installed_version"))
         agent.latest_version = _known(data.get("latest_version"))
+        agent.update_in_progress = data.get("in_progress") is True
 
     def get(self, profile: str) -> MqttAgent | None:
         return self._agents.get(profile)
+
+    def forget(self, profile: str) -> None:
+        """Drop an Agent whose sensor was just removed."""
+        self._agents.pop(profile, None)
 
     def as_json(self, exclude: Iterable[str] = ()) -> list[dict]:
         """The Agents Home Assistant has a sensor for, apart from the

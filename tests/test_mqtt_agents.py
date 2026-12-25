@@ -45,7 +45,8 @@ def test_reads_an_agent(agents, clock):
     assert only(agents) == {
         "profile": "bob", "name": "Bob", "status": "online", "game": "Hades", "launcher": "Steam",
         "machine": "GAMING-PC", "os": "Windows", "agent": "windows", "version": "1.7.3",
-        "latest_version": "1.7.4", "seen_at": clock.now,
+        "latest_version": "1.7.4", "seen_at": clock.now, "update_available": True,
+        "can_install": False, "update_in_progress": False,
     }
 
 
@@ -81,7 +82,7 @@ def test_a_stored_state_has_no_time(agents, clock):
     "homeassistant/sensor/zigbee_x/state",
     "homeassistant/sensor/gsa_Bob/state",
     "homeassistant/sensor/gsa_/state",
-    "homeassistant/update/gsa_bob/config",
+    "homeassistant/update/gsa_bob/install",
     "homeassistant/binary_sensor/gsa_bob/state",
 ])
 def test_ignores_other_topics(agents, topic):

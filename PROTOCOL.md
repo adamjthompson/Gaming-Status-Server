@@ -215,7 +215,7 @@ The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/co
 State payloads are checked too:
 
 - **Sensor state** (`homeassistant/sensor/gsa_<profile>/state`, and any other topic under `homeassistant/sensor/gsa_<profile>/` but its config): if it's a JSON object, it can't set a link or a picture: `entity_picture`, `configuration_url`, `release_url`, `via_device`, `via_device_id`, and their abbreviated forms are refused, whatever their case.
-- **Update state** (`homeassistant/update/gsa_<profile>/state`): a JSON object with only `installed_version`, `latest_version`, `title`, `release_summary`, `release_url`, `in_progress`, and `update_percentage`. `release_url` must start with `https://github.com/adamjthompson/Gaming-Status-Agent/`, and `title` and `release_summary` can't contain links.
+- **Update state** (`homeassistant/update/gsa_<profile>/state`): a JSON object with only `installed_version`, `latest_version`, `title`, `release_summary`, `release_url`, `in_progress`, and `update_percentage`. `release_url` must start with `https://github.com/adamjthompson/Gaming-Status-Agent/` or, from 0.8.0, `https://github.com/adamjthompson/Gaming-Status-Decky/`, and `title` and `release_summary` can't contain links.
 
 Size limits per payload: 16 KiB for discovery configs, 64 KiB for other `homeassistant/…` topics, 256 KiB for Ubisoft icons, and 1 MiB for anything else under `gaming_status_agent/<profile>/`.
 
@@ -249,6 +249,18 @@ To list Agents that report straight to the broker (0.7.0), the Server reads `hom
 | `Agent Status` | `Running` in every state the client sends while connected, and `Stopped` in its last will and in the final state it sends before disconnecting on purpose. Clients should send it: the state is `Offline` both while idle and once stopped, so without it the Server shows the Agent as **Unknown**. |
 
 Gaming Status Agent 2026.12.8 (Windows 1.7.3, Linux 1.4.3) and Gaming Status for Decky 0.3.3 send these fields, over MQTT and through the Server alike.
+
+The web UI's Agent tools (0.8.0) use the Agent's own topics, for Agents in both of its lists, Server and MQTT Broker, alike:
+
+| Topic | From | Payload |
+|---|---|---|
+| `homeassistant/update/gsa_<profile>/install` | Server | `install`, not retained: **Install update**, the same command as Home Assistant's Install button. The Server reads `homeassistant/update/+/config` to offer it only where the update entity has a `command_topic`. |
+| `gaming_status_agent/<profile>/diagnostics/request` | Server | `{"id": "<16 hex digits>"}`, not retained: send the Run Diagnostics report. |
+| `gaming_status_agent/<profile>/diagnostics` | Agent | `{"id": "…", "report": "…"}`, not retained, with the request's `id`. The report is at most 256 KiB. Instead of a report, `{"id": "…", "error": "turned_off"}` when the user turned remote diagnostics off, or `"busy"` while a report is being prepared or within 30 seconds of the last. The Server waits 30 seconds for an answer. |
+
+Clients should subscribe to the request topic after every connect, ignore retained requests, and send the report on a thread of their own. Gaming Status Agent 2026.12.9 (Windows 1.7.4, Linux 1.4.4) and Gaming Status for Decky 0.3.4 do.
+
+**Remove** clears an Agent on MQTT the way revoking with **Also remove** clears a paired device: `gaming_status_server/removed/<profile>` first, then empty retained messages on the sensor and update configs, their states, and every retained topic under `gaming_status_agent/<profile>/`, which the Server finds by subscribing to `gaming_status_agent/<profile>/#` for 2 seconds.
 
 Sharing players with friends (0.6.0) adds these, also retained:
 

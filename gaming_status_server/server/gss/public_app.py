@@ -70,7 +70,7 @@ code{{font-size:1.4rem;letter-spacing:.1em}}</style></head>
 <body><h1>Gaming Status Server friend invite</h1>
 <p>This link lets your Gaming Status Server share players with a friend's.</p>
 <ol><li>Open Gaming Status Server's web UI in Home Assistant.</li>
-<li>Under <b>Friends → Add a friend</b>, paste this page's address under <b>Use an invite you received</b>,
+<li>Under <b>Friends → Add a Friend</b>, paste this page's address under <b>Accept an Invite</b>,
 enter your friend's name, and select <b>Connect</b>.</li></ol>
 <p>Invite links work once and expire. If this one doesn't work, ask for a new one.</p>
 </body></html>

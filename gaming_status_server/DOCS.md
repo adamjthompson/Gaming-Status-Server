@@ -6,7 +6,7 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 
 ## How it works
 
-- Devices at home keep connecting to your MQTT broker directly, as they do today. Nothing changes for them, and the web UI lists them too, under [Agents on MQTT](#agents-on-mqtt).
+- Devices at home keep connecting to your MQTT broker directly, as they do today. Nothing changes for them, and the web UI lists them too, under [MQTT Broker](#mqtt-broker).
 - A remote device connects to the Server over HTTPS instead, through a tunnel such as Cloudflare Tunnel. The Server passes its reports to your MQTT broker on the same topics the Agent uses, so the Gaming Status integration sees the same sensor either way.
 - You connect a device by sending it an **invite**: a link (or a short code) that works once. There's no broker address or password to share, and you can cut off any device on its own.
 - If a device loses its connection, the Server marks it Offline, as the broker does for a directly connected Agent.
@@ -23,10 +23,10 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 1. **Install the app** and start it.
 2. **Create a tunnel to port 8765.** With the Cloudflared app for Home Assistant, add a public hostname such as `gaming.example.com` with the service `http://homeassistant:8765`. If that doesn't connect, use your Home Assistant machine's IP address in place of `homeassistant`. Point the tunnel at port **8765 only**, never at the app's web UI.
 3. **Set the Public URL** option to the tunnel's address, such as `https://gaming.example.com`, and restart the app.
-4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Devices → Invite a device**, enter a name for the device and select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
+4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Agents → Invite an Agent**, enter a name for the device and select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
 5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
 
-Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open invites** in the same section, where you can cancel them.
+Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open Invites** in the same section, where you can cancel them.
 
 ## Options
 
@@ -40,9 +40,13 @@ Each invite works once and only for a limited time. An invite's code and link ar
 | **Home Assistant URL** | Where the Server fetches the public page from. Leave blank for Home Assistant on this machine (`http://homeassistant:8123`). Set it only if Home Assistant uses HTTPS itself (`https://homeassistant:8123`) or a different port. |
 | **Log level** | How much the app writes to its log. |
 
-## Devices
+## Agents
 
-The web UI lists every paired device with its status:
+The web UI's **Agents** section has two lists, named for how each Agent reports to Home Assistant: **Server** and **MQTT Broker**.
+
+### Server
+
+**Server** lists every device paired with this Server, with its status:
 
 - **Online** or **Offline**: whether it's connected right now.
 - **Waiting for approval**: paired, but waiting for you to select **Approve**. This happens when **Approve new devices** is on, or when the device takes over an existing sensor (see below).
@@ -60,21 +64,31 @@ The web UI lists every paired device with its status:
 
 **Current device name** on an invite (optional) fixes the name the device must report as, and a note under the form says so while it's filled in. Use it when you know the name, especially to move an existing device over: the device can then take over its sensor without waiting for approval, and the invite can't be used for any other sensor. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
 
-### Agents on MQTT
+### MQTT Broker
 
-Below the devices, **Agents on MQTT** lists the Agents that report straight to your MQTT broker instead of through the Server, usually computers at home. You don't need to set anything up: the Server reads their sensors from the broker it already uses, so it finds every Agent that reports to that broker, whether or not it belongs to a player. An Agent that reports to a different broker isn't listed. The list appears only when there's an Agent to show.
+Below it, **MQTT Broker** lists the Agents that report straight to your MQTT broker instead of through the Server, usually computers at home. You don't need to set anything up: the Server reads their sensors from the broker it already uses, so it finds every Agent that reports to that broker, whether or not it belongs to a player. An Agent that reports to a different broker isn't listed. The list appears only when there's an Agent to show.
 
-- **Online**: the Agent is running. The line below says what it's playing, or **Not playing**.
+- **Online**: the Agent is running.
 - **Offline**: the Agent has quit, or lost its connection to the broker.
-- **Unknown**: the Agent is too old to say whether it's running. It needs Gaming Status Agent 2026.12.8 or later (Windows 1.7.3, Linux 1.4.3) or Gaming Status for Decky 0.3.3 or later, which add an `Agent Status` attribute to the sensor. A game it's playing still shows.
+- **Unknown**: the Agent is too old to say whether it's running. It needs Gaming Status Agent 2026.12.8 or later (Windows 1.7.3, Linux 1.4.3) or Gaming Status for Decky 0.3.3 or later, which add an `Agent Status` attribute to the sensor. A game it's playing still shows behind the ⓘ.
 
-**Last seen** is **Now** while the Agent is online, and otherwise when the Server last saw it change. The broker doesn't keep that time, so it shows **—** for an Agent that hasn't changed since the Server started. The ⓘ next to the status shows the computer's name and whether an update is available.
+**Last seen** is **Now** while the Agent is online, and otherwise when the Server last saw it change. The broker doesn't keep that time, so it shows **—** for an Agent that hasn't changed since the Server started. Select the ⓘ next to the status to open a line below the Agent with more about it: what it's playing (or **Not playing**), an available update, and the computer's name.
 
-**Move to Server** fills in **Invite a device** with the Agent's name and its **Current device name**, so it keeps its sensor, player, and play history, and takes over the sensor without needing your approval. Select **Create invite** and send the link to that computer. Once it's paired and approved, it's listed with the devices instead.
+**Move to Server** fills in **Invite an Agent** with the Agent's name and its **Current device name**, so it keeps its sensor, player, and play history, and takes over the sensor without needing your approval. Select **Create invite** and send the link to that computer. Once it's paired and approved, it's listed under **Server** instead.
 
-A sensor that's still on the broker but no longer used, such as one from a computer you've replaced, is listed as **Offline** (or **Unknown**). To remove it, delete its device in Home Assistant under **Settings → Devices & services → MQTT**.
+**Remove** (the trash icon) appears for an Agent that isn't online. Use it for a sensor that's no longer used, such as one from a computer you've replaced. Gaming Status 2026.12.11 or later takes the sensor off its player and keeps the player's play history. Then the Server removes the sensor, its update entity, and its Ubisoft data from your broker, and so from Home Assistant. If that Agent runs again, its sensor comes back. To stop it reporting for good, uninstall it on that computer.
 
-A paired device that's Offline here but **Online** on the broker is reporting over MQTT instead of through this Server. The ⓘ next to its status says so.
+A paired device that's Offline under **Server** but **Online** on the broker is reporting over MQTT instead of through this Server. The ⓘ next to its status says so.
+
+### Updates & Diagnostics
+
+These work for Agents in both lists.
+
+- **Update available:** when the Agent's update check has found a newer version, the ⓘ next to the status turns amber and pulses, and opening it says **Update x.y.z available**. It stops pulsing once you've opened it in that browser, and pulses again for the next version. It stays amber until the Agent is updated. This is how a Steam Deck's update shows, since it can't be installed from here. It needs the Agent's **Check for Updates Daily** on.
+- **Install update** (the download icon) installs it, as the **Install** button on the Agent's update entity in **Settings → Updates** does. It appears only while the Agent is online and can replace itself: the Windows Agent run from a folder it can write to. The ⓘ says **Updating to x.y.z…** until it restarts with the new version. On Linux, download the update yourself. On a Steam Deck, install the new zip as before.
+- **Diagnostics** (the clipboard icon) asks an online Agent for its **Run Diagnostics** report and shows it, with a **Copy** button. That's the same report as the Agent's tray menu shows: its settings without passwords, the launchers and games it found, window titles, and launcher processes. The report isn't saved. It needs Gaming Status Agent 2026.12.9 or later (Windows 1.7.4, Linux 1.4.4) or Gaming Status for Decky 0.3.4 or later. Each computer can refuse with **Allow Remote Diagnostics** in the Agent's tray menu, or **Allow remote diagnostics** in the Steam Deck plugin's settings.
+
+Home Assistant shows updates in **Settings → Updates**, not in Repairs, so the Server doesn't add a Repairs issue for them. From Gaming Status for Decky 0.3.4, a Steam Deck has an update entity too, with a link to the new release. Through the Server, that needs Server 0.8.0 or later: earlier versions refuse the Steam Deck's update entity, because its link isn't to a Gaming Status Agent release.
 
 ## Public page
 
@@ -100,8 +114,8 @@ This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's
 **Adding a friend**
 
 Only one of you needs a public URL: the one who sends the invite.
-1. Under **Friends → Add a friend → Invite someone**, enter your friend's name and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open invites** in the Friends section.
-2. Your friend pastes it under **Use an invite you received** in their Server's web UI, with your name, and selects **Connect**.
+1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section.
+2. Your friend pastes it under **Accept an Invite** in their Server's web UI, with your name, and selects **Connect**.
 
 Each friend then has a card showing whether they're **Online**, who invited whom, and two lines: what you're sending them (**↑**) and what you're receiving from them (**↓**). While they're offline, the card also says when they last connected (**Last connected**). **Rename** changes the name you gave them.
 
@@ -121,7 +135,7 @@ What's shared for each player is what Gaming Status shows for them: their curren
 
 **Pause and Remove.** **Pause** stops sharing both ways for now and keeps your choices. If your friend connects to you, their Server reconnects within about a minute after you resume. **Remove** ends it on both sides: each of you stops receiving the other's players, and sharing again needs a new invite. If your friend removes you, their card shows **Removed you** and says "They removed you as a friend. Remove them here too." Select **Remove** to clear the card.
 
-**Testing on your own.** You can link your Server to itself: create a friend invite, then paste it under **Use an invite you received** on the same Server. You get two cards labeled **This Server (test)**, one for each end of the link: "You invited them" is the end that sent the invite, and "They invited you" is the end that used it. Send a test player on one card, and select it under **Receiving from** on the other. While the test link exists, that player also counts a second time in Players Online.
+**Testing on your own.** You can link your Server to itself: create a friend invite, then paste it under **Accept an Invite** on the same Server. You get two cards labeled **This Server (test)**, one for each end of the link: "You invited them" is the end that sent the invite, and "They invited you" is the end that used it. Send a test player on one card, and select it under **Receiving from** on the other. While the test link exists, that player also counts a second time in Players Online.
 
 ## Security
 
