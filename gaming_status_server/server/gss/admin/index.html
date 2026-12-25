@@ -41,13 +41,17 @@
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  /* The next part's divider, or the section's edge, closes the table. */
+  tbody > tr:last-child > td { border-bottom: none; }
   td.actions { text-align: right; white-space: nowrap; }
   td.actions button { margin-left: 4px; }
   .muted { color: var(--muted); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
   .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
   .pill.paused, .pill.unknown { color: var(--muted); border-style: dashed; }
-  .playing { font-size: 13px; margin-top: 2px; }
+  #diagnostics-report { max-height: 60vh; overflow: auto; white-space: pre; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+                        background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 12px 0 0; }
+  dialog#diagnostics-dialog { max-width: min(60em, 94vw); width: 60em; }
   /* Pause and Resume share one button; a fixed width keeps the row from shifting. */
   button.icon { padding: 6px; line-height: 0; vertical-align: middle; }
   button.icon svg { width: 20px; height: 20px; fill: currentColor; }
@@ -55,6 +59,13 @@
   button.icon.danger:hover { border-color: var(--bad); }
   button.info { padding: 0 4px; margin-left: 4px; border: none; background: none; color: var(--muted); font-size: 15px; line-height: 1; vertical-align: middle; }
   button.info:hover, button.info[aria-expanded=true] { color: var(--text); }
+  /* An update is available: amber, and a slow pulse until its ⓘ is opened. */
+  button.info.attention, button.info.attention:hover, button.info.attention[aria-expanded=true] { color: var(--warn); }
+  @media (prefers-reduced-motion: no-preference) {
+    button.info.attention.pulse { animation: attention 1.8s ease-in-out infinite; }
+  }
+  @keyframes attention { 50% { opacity: .3; } }
+  .hint.update-note { color: var(--warn); }
   .empty { color: var(--muted); margin: 0; }
   .hint { font-size: 13px; margin: 8px 0 0; }
   .warning { color: var(--warn); font-size: 13px; margin-top: 4px; }
@@ -107,19 +118,24 @@
   <div id="notices"></div>
 
   <section id="devices-section">
-    <h2>Devices</h2>
-    <p class="muted hint" style="margin:0 0 12px">Your own computers and handhelds running Gaming Status Agent or the
-      Steam Deck plugin. They report to your Home Assistant through this Server.</p>
-    <p class="empty" id="devices-empty" hidden>No devices yet. Invite one below.</p>
-    <table id="devices" hidden>
-      <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Sensor</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
-      <tbody></tbody>
-    </table>
+    <h2>Agents</h2>
+    <p class="muted hint" style="margin:0">Computers and handhelds running Gaming Status Agent or the Steam Deck
+      plugin, listed by how they report to your Home Assistant.</p>
+    <div class="part" id="server-part">
+      <h3>Server</h3>
+      <p class="muted hint" style="margin:0 0 12px">Agents that report through this Server, from anywhere. Each one
+        joined with an invite.</p>
+      <p class="empty" id="devices-empty" hidden>None yet. Invite one below.</p>
+      <table id="devices" hidden>
+        <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Sensor</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
 
     <div class="part" id="mqtt-part" hidden>
-      <h3>Agents on MQTT</h3>
-      <p class="muted hint" style="margin:0 0 12px">Agents that report straight to your MQTT broker instead of through
-        this Server, usually at home. Select <b>Move to Server</b> for one that should also report from outside your home.</p>
+      <h3>MQTT Broker</h3>
+      <p class="muted hint" style="margin:0 0 12px">Agents that report straight to your MQTT broker, usually at home.
+        The Server finds them by itself. Select <b>Move to Server</b> for one that should also report from outside your home.</p>
       <p class="warning" id="mqtt-note" hidden></p>
       <table id="mqtt-agents" hidden>
         <thead><tr><th>Name</th><th>Status</th><th class="hide-narrow">Sensor</th><th class="hide-narrow">Agent</th><th class="hide-narrow">Last seen</th><th></th></tr></thead>
@@ -128,7 +144,7 @@
     </div>
 
     <div class="part" id="invite-part">
-      <h3>Invite a device</h3>
+      <h3>Invite an Agent</h3>
       <form id="invite-form">
         <input type="text" id="invite-label" maxlength="60" placeholder="Example: Sam's Laptop" aria-label="Who the invite is for">
         <input type="text" id="invite-device-name" maxlength="60" placeholder="Current device name (optional)" aria-label="Current device name in Gaming Status Agent (optional)">
@@ -139,7 +155,7 @@
       <p class="warning" id="device-name-note" role="status" hidden></p>
       <p class="muted hint">Enter the current device name only for one of your own computers switching from MQTT:
         it then takes over its existing sensor without needing your approval.
-        <span id="player-hint" hidden>Choose a player, and once the device is approved, Gaming Status adds its sensor to
+        <span id="player-hint" hidden>Choose a player, and once the Agent is approved, Gaming Status adds its sensor to
         that player, or adds the new player with it.</span></p>
       <div id="invite-result" hidden>
         <div class="invite">
@@ -160,8 +176,8 @@
     </div>
 
     <div class="part">
-      <h3>Open invites</h3>
-      <p class="empty" id="device-invites-empty">No open device invites.</p>
+      <h3>Open Invites</h3>
+      <p class="empty" id="device-invites-empty">No open invites for Agents.</p>
       <table id="device-invites" hidden>
         <thead><tr><th>For</th><th>Expires</th><th></th></tr></thead>
         <tbody></tbody>
@@ -179,10 +195,10 @@
     <div id="friends"></div>
 
     <div class="part">
-      <h3>Add a friend</h3>
+      <h3>Add a Friend</h3>
       <div class="add-friend">
         <div class="box">
-          <h4>Invite someone</h4>
+          <h4>Invite a Friend</h4>
           <p class="muted hint" style="margin:0">Their Server connects to yours, so yours needs its public URL set.</p>
           <form id="friend-invite-form">
             <input type="text" id="friend-label" maxlength="60" placeholder="Your friend's name" aria-label="Your friend's name">
@@ -190,7 +206,7 @@
           </form>
           <div id="friend-invite-result" hidden>
             <p class="muted" style="margin:12px 0 0">Send this link to your friend. They paste it under
-              <strong>Use an invite you received</strong> on their Server.</p>
+              <strong>Accept an Invite</strong> on their Server.</p>
             <div class="link" id="friend-invite-link"></div>
             <p style="margin:8px 0 0"><button type="button" id="copy-friend-link">Copy link</button>
               <span id="copy-friend-status" class="copy-status" role="status" aria-live="polite"></span></p>
@@ -198,7 +214,7 @@
           </div>
         </div>
         <div class="box">
-          <h4>Use an invite you received</h4>
+          <h4>Accept an Invite</h4>
           <p class="muted hint" style="margin:0">Your Server connects to theirs. This works without a public URL.</p>
           <form id="friend-connect-form">
             <input type="text" id="friend-link" maxlength="300" placeholder="Paste their invite link" aria-label="A friend's invite link">
@@ -210,7 +226,7 @@
     </div>
 
     <div class="part">
-      <h3>Open invites</h3>
+      <h3>Open Invites</h3>
       <p class="empty" id="friend-invites-empty">No open friend invites.</p>
       <table id="friend-invites" hidden>
         <thead><tr><th>For</th><th>Expires</th><th></th></tr></thead>
@@ -229,6 +245,31 @@
     <div class="buttons">
       <button value="cancel">Cancel</button>
       <button value="revoke" class="danger">Revoke</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="remove-dialog">
+  <form method="dialog">
+    <h2 id="remove-title"></h2>
+    <p style="margin:0">Gaming Status takes <code id="remove-sensor"></code> off its player and keeps the player's play history.
+      Its update entity and Ubisoft data are removed too. If this Agent runs again, its sensor comes back.</p>
+    <div class="buttons">
+      <button value="cancel">Cancel</button>
+      <button value="remove" class="danger">Remove</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="diagnostics-dialog">
+  <form method="dialog">
+    <h2 id="diagnostics-title"></h2>
+    <p class="muted hint" id="diagnostics-status" role="status" style="margin:0"></p>
+    <pre id="diagnostics-report" hidden></pre>
+    <div class="buttons">
+      <span id="diagnostics-copy-status" class="copy-status" role="status" aria-live="polite"></span>
+      <button type="button" id="diagnostics-copy" hidden>Copy</button>
+      <button value="close">Close</button>
     </div>
   </form>
 </dialog>
@@ -364,6 +405,9 @@ const ICONS = {
   resume: 'M8,5.14V19.14L19,12.14L8,5.14Z',
   rename: 'M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z',
   edit: 'M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z',
+  install: 'M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z',
+  diagnostics: 'M17,9H7V7H17M17,13H7V11H17M14,17H7V15H14M12,3A1,1 0 0,1 13,4A1,1 0 0,1 12,5A1,1 0 0,1 11,4A1,1 0 0,1 12,3M19,3H14.82C14.4,1.84 13.3,1 12,1C10.7,1 9.6,1.84 9.18,3H5A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5A2,2 0 0,0 19,3Z',
+  remove: 'M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z',
   revoke: 'M12 2C17.5 2 22 6.5 22 12S17.5 22 12 22 2 17.5 2 12 6.5 2 12 2M12 4C10.1 4 8.4 4.6 7.1 5.7L18.3 16.9C19.3 15.5 20 13.8 20 12C20 7.6 16.4 4 12 4M16.9 18.3L5.7 7.1C4.6 8.4 4 10.1 4 12C4 16.4 7.6 20 12 20C13.9 20 15.6 19.4 16.9 18.3Z',
 };
 
@@ -455,6 +499,7 @@ function render() {
           'warning'));
       }
     }
+    notes.push(...updateNotes(d.update));
     if (d.reporting_over_mqtt) notes.push('Reporting straight to your MQTT broker instead of this Server.');
     if (d.revoked && d.revoked_at) {
       notes.push(`Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`);
@@ -464,9 +509,11 @@ function render() {
       const open = openNotes.has(d.id);
       const info = el('button', 'ⓘ', 'info');
       info.type = 'button';
-      info.setAttribute('aria-label', 'More about this device');
+      info.setAttribute('aria-label', 'More about this Agent');
       info.setAttribute('aria-expanded', String(open));
+      const seen = markUpdate(info, d.profile, d.update);
       info.addEventListener('click', () => {
+        seen();
         if (openNotes.has(d.id)) openNotes.delete(d.id); else openNotes.add(d.id);
         render();
       });
@@ -476,26 +523,27 @@ function render() {
         noteRow = el('tr', null, 'note-row');
         const cell = el('td');
         cell.colSpan = 6;
-        for (const note of notes) cell.append(el('div', note, 'hint muted'));
+        for (const note of notes) cell.append(noteLine(note));
         noteRow.append(cell);
       }
     }
     tr.append(statusCell);
     tr.append(el('td', `gsa_${d.profile}`, 'hide-narrow'));
-    tr.append(el('td', [agentName(d.agent), d.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
+    tr.append(agentCell(agentName(d.agent), d.version));
     // While connected, the device is being seen right now; last_seen only
     // changes when it sends something or disconnects.
     tr.append(el('td', d.online ? 'Now' : ago(d.last_seen), 'hide-narrow muted'));
     const actions = el('td', null, 'actions');
     if (!d.revoked) {
       if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
+      if (d.approved && d.online) actions.append(...agentTools(d.profile, d.label, d.update));
       // One button, in one place: Pause while active, Resume while paused.
       if (d.approved) {
         actions.append(iconButton(d.paused ? 'resume' : 'pause', d.paused ? 'Resume' : 'Pause',
           async () => { state = await api(`api/devices/${d.id}/${d.paused ? 'resume' : 'pause'}`, {}); render(); },
           '', d.paused
-            ? 'let this device report again. It reconnects by itself within about a minute.'
-            : 'stop this device reporting for now. It keeps its pairing, so Resume brings it back without a new invite.'));
+            ? 'let this Agent report again. It reconnects by itself within about a minute.'
+            : 'stop this Agent reporting for now. It keeps its pairing, so Resume brings it back without a new invite.'));
       }
       actions.append(iconButton('rename', 'Rename', async () => {
         const label = prompt('New name for this device', d.label);
@@ -524,6 +572,108 @@ function render() {
   }, (i) => `api/invites/${i.id}/delete`);
   renderFriends();
 }
+
+// The Agent column: the client and its version.
+function agentCell(name, version) {
+  return el('td', [name, version].filter(Boolean).join(' ') || '—', 'hide-narrow muted');
+}
+
+// Updates whose ⓘ has been opened, as "profile@version": kept in this
+// browser, so the pulse doesn't come back on every visit, but does for the
+// next version.
+const SEEN_UPDATES_KEY = 'gss-seen-updates';
+function seenUpdates() {
+  try { return new Set(JSON.parse(localStorage.getItem(SEEN_UPDATES_KEY) || '[]')); } catch { return new Set(); }
+}
+
+// Make an ⓘ say that an update is available: amber, pulsing until opened.
+// Returns what to call when it's opened.
+function markUpdate(info, profile, update) {
+  if (!update || !update.update_available || update.update_in_progress || !update.latest_version) return () => {};
+  const id = `${profile}@${update.latest_version}`;
+  const seen = seenUpdates();
+  info.classList.add('attention');
+  if (!seen.has(id)) info.classList.add('pulse');
+  info.setAttribute('aria-label', `Update ${update.latest_version} available. More about this computer`);
+  info.title = `Update ${update.latest_version} available`;
+  return () => {
+    const now = seenUpdates();
+    if (now.has(id)) return;
+    now.add(id);
+    // Only the newest few, so the list can't grow without end.
+    try { localStorage.setItem(SEEN_UPDATES_KEY, JSON.stringify([...now].slice(-200))); } catch { /* private mode */ }
+  };
+}
+
+// An Agent's update, for the notes behind its ⓘ.
+function updateNotes(update) {
+  if (!update) return [];
+  if (update.update_in_progress) return [`Updating to ${update.latest_version || 'a new version'}…`];
+  return update.update_available && update.latest_version
+    ? [{text: `Update ${update.latest_version} available`, cls: 'update-note'}] : [];
+}
+
+// One line behind an ⓘ: text, or {text, cls} for one shown differently.
+function noteLine(note) {
+  return typeof note === 'string' ? el('div', note, 'hint muted') : el('div', note.text, `hint ${note.cls}`);
+}
+
+// Install update and Diagnostics, for an online Agent (paired or on MQTT).
+function agentTools(profile, name, update) {
+  const tools = [];
+  if (update && update.can_install && update.update_available && !update.update_in_progress) {
+    tools.push(iconButton('install', 'Install update', async () => {
+      if (!confirm(`Install Gaming Status Agent ${update.latest_version} on ${name}? The Agent restarts to finish.`)) return;
+      state = await api(`api/agents/${profile}/install`, {}); render();
+    }, '', `install ${update.latest_version} on this computer, as Home Assistant's Install button does.`));
+  }
+  tools.push(iconButton('diagnostics', 'Diagnostics', () => showDiagnostics(profile, name), '',
+    'ask this computer for its Run Diagnostics report.'));
+  return tools;
+}
+
+// Remove's confirmation. Resolves to whether to go ahead.
+function askRemove(a) {
+  const dialog = document.getElementById('remove-dialog');
+  document.getElementById('remove-title').textContent = `Remove "${a.name}"?`;
+  document.getElementById('remove-sensor').textContent = `sensor.gsa_${a.profile}`;
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'remove'), {once: true});
+    dialog.returnValue = '';
+    dialog.showModal();
+  });
+}
+
+// The Agent's Run Diagnostics report, asked for now and kept nowhere but here.
+async function showDiagnostics(profile, name) {
+  const dialog = document.getElementById('diagnostics-dialog');
+  const status = document.getElementById('diagnostics-status');
+  const report = document.getElementById('diagnostics-report');
+  const copy = document.getElementById('diagnostics-copy');
+  document.getElementById('diagnostics-title').textContent = `Diagnostics: ${name}`;
+  document.getElementById('diagnostics-copy-status').textContent = '';
+  status.textContent = 'Asking for the report. This can take up to 30 seconds…';
+  report.hidden = true;
+  report.textContent = '';
+  copy.hidden = true;
+  if (!dialog.open) dialog.showModal();
+  try {
+    const result = await api(`api/agents/${profile}/diagnostics`, {});
+    status.textContent = `Run Diagnostics report from ${name}, ${new Date().toLocaleTimeString()}. It isn't saved anywhere.`;
+    report.textContent = result.report;
+    report.hidden = false;
+    copy.hidden = false;
+  } catch (err) {
+    status.textContent = err.message;
+  }
+}
+
+document.getElementById('diagnostics-copy').addEventListener('click', async () => {
+  const ok = await copyText(document.getElementById('diagnostics-report').textContent);
+  const note = document.getElementById('diagnostics-copy-status');
+  note.textContent = ok ? 'Copied' : 'Couldn\'t copy. Select the text and copy it instead.';
+  note.className = `copy-status ${ok ? 'ok' : 'bad'}`;
+});
 
 // The Agent's own rule for turning its device name into the sensor's name
 // (sanitize_topic_part), so Move to Server can check the name it fills in.
@@ -556,7 +706,7 @@ function renderMqttAgents() {
   note.hidden = !unreachable;
   note.textContent = agents.length
     ? 'Can\'t reach the MQTT broker right now, so this list may be out of date.'
-    : 'Can\'t reach the MQTT broker, so Agents on MQTT aren\'t shown.';
+    : 'Can\'t reach the MQTT broker, so its Agents aren\'t shown.';
   table.hidden = agents.length === 0;
   const tbody = table.querySelector('tbody');
   tbody.replaceChildren();
@@ -568,8 +718,11 @@ function renderMqttAgents() {
     const statusCell = el('td');
     statusCell.append(el('span', status, `pill ${a.status === 'online' ? 'online' : a.status === 'offline' ? 'offline' : 'unknown'}`));
     const notes = [];
+    // An Agent too old to say may still be playing: its game shows anyway.
+    if (a.game) notes.push(a.launcher ? `Playing ${a.game} on ${a.launcher}` : `Playing ${a.game}`);
+    else if (a.status === 'online') notes.push('Not playing');
+    notes.push(...updateNotes(a));
     if (a.machine) notes.push(`Computer: ${a.machine}`);
-    if (a.version && a.latest_version && a.version !== a.latest_version) notes.push(`Update available: ${a.latest_version}`);
     if (a.status === 'unknown') {
       notes.push('This Agent is too old to say whether it\'s running. Update it to see Online or Offline here.');
     }
@@ -580,7 +733,9 @@ function renderMqttAgents() {
       info.type = 'button';
       info.setAttribute('aria-label', 'More about this Agent');
       info.setAttribute('aria-expanded', String(open));
+      const seen = markUpdate(info, a.profile, a);
       info.addEventListener('click', () => {
+        seen();
         if (openNotes.has(key)) openNotes.delete(key); else openNotes.add(key);
         render();
       });
@@ -590,21 +745,22 @@ function renderMqttAgents() {
         noteRow = el('tr', null, 'note-row');
         const cell = el('td');
         cell.colSpan = 6;
-        for (const text of notes) cell.append(el('div', text, 'hint muted'));
+        for (const note of notes) cell.append(noteLine(note));
         noteRow.append(cell);
       }
     }
-    // An Agent too old to say may still be playing: its game shows anyway.
-    if (a.game) {
-      statusCell.append(el('div', a.launcher ? `Playing ${a.game} on ${a.launcher}` : `Playing ${a.game}`, 'playing muted'));
-    } else if (a.status === 'online') {
-      statusCell.append(el('div', 'Not playing', 'playing muted'));
-    }
     tr.append(statusCell);
     tr.append(el('td', `gsa_${a.profile}`, 'hide-narrow'));
-    tr.append(el('td', [agentName(a.agent) || a.os, a.version].filter(Boolean).join(' ') || '—', 'hide-narrow muted'));
+    tr.append(agentCell(agentName(a.agent) || a.os, a.version));
     tr.append(el('td', a.status === 'online' ? 'Now' : a.seen_at ? ago(a.seen_at) : '—', 'hide-narrow muted'));
     const actions = el('td', null, 'actions');
+    if (a.status === 'online') actions.append(...agentTools(a.profile, a.name, a));
+    if (a.status !== 'online') {
+      actions.append(iconButton('remove', 'Remove', async () => {
+        if (!await askRemove(a)) return;
+        state = await api(`api/agents/${a.profile}/remove`, {}); render();
+      }, 'danger', 'remove this Agent\'s sensor from Home Assistant.'));
+    }
     const move = button('Move to Server', async () => moveToServer(a));
     move.title = 'Move to Server: fill in an invite for this Agent. It keeps its sensor, without needing your approval.';
     actions.append(move);
@@ -614,7 +770,7 @@ function renderMqttAgents() {
   }
 }
 
-// An "Open invites" table: who each invite is for, when it expires, and Cancel.
+// An "Open Invites" table: who each invite is for, when it expires, and Cancel.
 function renderInvites(id, invites, describe, cancelPath) {
   const table = document.getElementById(id);
   const tbody = table.querySelector('tbody');
@@ -842,8 +998,8 @@ function updateDeviceNameNote() {
   const note = document.getElementById('device-name-note');
   note.hidden = !name;
   note.textContent = name
-    ? `Note: Only a device already named "${name}" in Gaming Status Agent can use this invite. ` +
-      'Leave the device name blank for a new device.'
+    ? `Note: Only an Agent whose device name is "${name}" can use this invite. ` +
+      'Leave the device name blank for a new Agent.'
     : '';
 }
 document.getElementById('invite-device-name').addEventListener('input', updateDeviceNameNote);
@@ -869,7 +1025,7 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
     document.getElementById('invite-qr').innerHTML = result.qr_svg || '';
     document.getElementById('invite-expiry').textContent =
       `For ${result.invite.label}` +
-      (result.invite.profile ? `, only for the device that reports as sensor.gsa_${result.invite.profile}` : '') +
+      (result.invite.profile ? `, only for the Agent that reports as sensor.gsa_${result.invite.profile}` : '') +
       (result.invite.player ? (result.invite.new_player ? `, as new player ${result.invite.player}` : `, for player ${result.invite.player}`) : '') +
       `. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
       'Anyone with the link can use it until then, so send it only to that person.';

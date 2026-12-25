@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import asyncio
 import hmac
 import ipaddress
+import re
 import socket
 import time
 from pathlib import Path
@@ -32,6 +34,17 @@ if TYPE_CHECKING:
     from .page_proxy import PageProxy
 
 _STATIC = Path(__file__).parent / "admin"
+_PROFILE = re.compile(r"[a-z0-9_]{1,100}")
+
+# What an Agent's diagnostics error codes mean, for the web UI.
+_DIAGNOSTICS_ERRORS = {
+    "turned_off": "Remote diagnostics is turned off on this computer: Allow Remote Diagnostics in "
+                  "Gaming Status Agent, or in the Steam Deck plugin's settings.",
+    "busy": "This computer sent a report less than 30 seconds ago, or is still preparing one. "
+            "Try again in a moment.",
+}
+_NO_ANSWER = ("No answer. The Agent may be older than Gaming Status Agent 2026.12.9 (Windows 1.7.4, "
+              "Linux 1.4.4) or Gaming Status for Decky 0.3.4, or it may have just disconnected.")
 
 _CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -117,8 +130,10 @@ def create_admin_app(
 
     def device_json(device: Device) -> dict:
         online = relay.online(device.id)
+        # Its sensor and update entity, as seen on the broker.
+        record = agents.get(device.profile) if agents else None
         # Paired, but reporting straight to the broker for now.
-        mqtt = agents.get(device.profile) if agents and not device.revoked and not online else None
+        mqtt = record if not device.revoked and not online else None
         return {
             "id": device.id,
             "label": device.label,
@@ -135,6 +150,8 @@ def create_admin_app(
             "player": device.player,
             "online": online,
             "reporting_over_mqtt": mqtt is not None and mqtt.status() == "online",
+            # From its update entity on the broker; None until seen.
+            "update": record.update_json() if record else None,
         }
 
     def invite_json(invite: Invite) -> dict:
@@ -250,7 +267,7 @@ def create_admin_app(
             store.approve(device_id)
         elif action == "pause":
             if not store.pause(device_id, clock()):
-                return web.json_response({"error": "Only an approved device can be paused."}, status=400)
+                return web.json_response({"error": "Only an approved Agent can be paused."}, status=400)
             await relay.pause(device_id)
         elif action == "resume":
             store.resume(device_id)
@@ -260,7 +277,7 @@ def create_admin_app(
                 return web.json_response({"error": "Enter a name."}, status=400)
         elif action == "delete":
             if not store.delete_device(device_id):
-                return web.json_response({"error": "Revoke the device before removing it."}, status=400)
+                return web.json_response({"error": "Revoke the Agent before removing it."}, status=400)
         else:
             raise web.HTTPNotFound()
         if link:
@@ -323,6 +340,61 @@ def create_admin_app(
             raise web.HTTPNotFound()
         return web.json_response(status())
 
+    def agent_online(profile: str) -> tuple[bool, bool]:
+        """(paired, online) for a profile: a paired device's connection, or
+        an Agent on MQTT's Agent Status."""
+        for device in store.devices():
+            if device.profile == profile and not device.revoked:
+                return True, relay.online(device.id)
+        record = agents.get(profile) if agents else None
+        return False, record is not None and record.status() == "online"
+
+    def refuse(message: str, status: int = 400) -> web.Response:
+        return web.json_response({"error": message}, status=status)
+
+    async def agent_action(request: web.Request) -> web.Response:
+        from .ha_link import LinkError
+
+        profile = request.match_info["profile"]
+        action = request.match_info["action"]
+        if not _PROFILE.fullmatch(profile) or agents is None or link is None:
+            raise web.HTTPNotFound()
+        record = agents.get(profile)
+        paired, online = agent_online(profile)
+        try:
+            if action == "install":
+                if record is None or not record.can_install:
+                    return refuse("This Agent can't install updates itself.")
+                if not record.update_available():
+                    return refuse("There's no newer version to install.")
+                if not online:
+                    return refuse("The Agent isn't online.")
+                await link.install(profile)
+            elif action == "remove":
+                if paired:
+                    return refuse("This Agent reports through the Server. Revoke it instead.")
+                if record is None:
+                    raise web.HTTPNotFound()
+                if online:
+                    return refuse("This Agent is online, so its sensor would come right back. "
+                                  "Quit Gaming Status Agent on that computer first.")
+                await link.remove_agent(profile)
+            elif action == "diagnostics":
+                if not online:
+                    return refuse("The Agent isn't online.")
+                try:
+                    result = await link.request_diagnostics(profile)
+                except asyncio.TimeoutError:
+                    return refuse(_NO_ANSWER, 504)
+                if "error" in result:
+                    return refuse(_DIAGNOSTICS_ERRORS.get(result["error"], "The Agent couldn't send a report."), 409)
+                return web.json_response({"report": result["report"]})
+            else:
+                raise web.HTTPNotFound()
+        except LinkError as err:
+            return refuse(str(err), 503)
+        return web.json_response(status())
+
     app.router.add_get("/", index)
     app.router.add_get("/api/status", get_status)
     if friends is not None:
@@ -333,4 +405,5 @@ def create_admin_app(
     app.router.add_post("/api/invites", create_invite)
     app.router.add_post("/api/invites/{id}/delete", delete_invite)
     app.router.add_post("/api/devices/{id}/{action}", device_action)
+    app.router.add_post("/api/agents/{profile}/{action}", agent_action)
     return app

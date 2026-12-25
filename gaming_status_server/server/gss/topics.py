@@ -32,10 +32,14 @@ MAX_LIBRARY = 1024 * 1024
 # Keys that make Home Assistant show a picture or a link. A device could use
 # them to show a fake "update available" link, or a picture that tells
 # another site who opened the dashboard. The agents don't send any of them,
-# except the update entity's release_url, which must be an Agent release.
+# except the update entity's release_url, which must be an Agent release or,
+# from Gaming Status for Decky 0.3.4 on, a Decky release.
 _LINK_KEYS = {"entity_picture", "ent_pic", "configuration_url", "cu", "release_url", "rel_u",
               "via_device", "via_device_id"}
-RELEASE_URL_PREFIX = "https://github.com/adamjthompson/Gaming-Status-Agent/"
+RELEASE_URL_PREFIXES = (
+    "https://github.com/adamjthompson/Gaming-Status-Agent/",
+    "https://github.com/adamjthompson/Gaming-Status-Decky/",
+)
 _UPDATE_STATE_KEYS = {"installed_version", "latest_version", "title", "release_summary",
                       "release_url", "in_progress", "update_percentage"}
 
@@ -158,8 +162,9 @@ def _check_update_state(payload: bytes) -> str | None:
     if unknown:
         return f"The update entity's state can't include {', '.join(sorted(map(str, unknown)))}."
     url = state.get("release_url")
-    if url is not None and not (isinstance(url, str) and url.startswith(RELEASE_URL_PREFIX)):
-        return "The update entity's release_url must be a Gaming Status Agent release on GitHub."
+    if url is not None and not (isinstance(url, str) and url.startswith(RELEASE_URL_PREFIXES)):
+        return ("The update entity's release_url must be a Gaming Status Agent or Gaming Status for Decky "
+                "release on GitHub.")
     for key in ("title", "release_summary"):
         text = state.get(key)
         if text is not None and (not isinstance(text, str) or len(text) > 255
