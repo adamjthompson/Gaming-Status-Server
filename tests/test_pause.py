@@ -16,7 +16,7 @@ from .test_public_app import connect, pair
 
 @pytest.fixture
 async def client(aiohttp_client, store, relay, clock):
-    return await aiohttp_client(create_public_app(store, relay, lambda: False, FailureLimiter(), clock))
+    return await aiohttp_client(create_public_app(store, relay, FailureLimiter(), clock))
 
 
 @pytest.fixture

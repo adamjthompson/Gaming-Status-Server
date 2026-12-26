@@ -29,7 +29,7 @@ def test_pending_limiter():
 @pytest.fixture
 async def limited(aiohttp_client, store, broker, clock):
     relay = Relay(store, broker, clock=clock, pending=PendingLimiter(per_address=2, overall=10))
-    app = create_public_app(store, relay, lambda: False, FailureLimiter(), clock)
+    app = create_public_app(store, relay, FailureLimiter(), clock)
     return await aiohttp_client(app), relay
 
 
@@ -67,7 +67,7 @@ async def test_pairing_is_capped_too(aiohttp_client, store, broker, clock):
     it (0.6.4), and full pairing slots don't block device connections."""
     relay = Relay(store, broker, clock=clock, pending=PendingLimiter(per_address=2, overall=10))
     pairing = PendingLimiter(per_address=2, overall=10)
-    client = await aiohttp_client(create_public_app(store, relay, lambda: False, FailureLimiter(), clock,
+    client = await aiohttp_client(create_public_app(store, relay, FailureLimiter(), clock,
                                                     pair_pending=pairing))
     assert relay.pending.acquire("127.0.0.1") and relay.pending.acquire("127.0.0.1")
     resp = await client.post("/api/v1/pair", json={"code": "ABCD-1234", "device": {"profile": "bob"}})

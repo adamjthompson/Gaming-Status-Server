@@ -21,18 +21,13 @@ HELLO = {
 
 
 @pytest.fixture
-def approval():
-    return {"required": False}
-
-
-@pytest.fixture
-async def client(aiohttp_client, store, relay, clock, approval):
-    app = create_public_app(store, relay, lambda: approval["required"], FailureLimiter(3, 100, 900), clock)
+async def client(aiohttp_client, store, relay, clock):
+    app = create_public_app(store, relay, FailureLimiter(3, 100, 900), clock)
     return await aiohttp_client(app)
 
 
-async def pair(client, store, clock, profile="bob"):
-    _, code = store.create_invite("Bob's laptop", 24, clock())
+async def pair(client, store, clock, profile="bob", needs_approval=False):
+    _, code = store.create_invite("Bob's laptop", 24, clock(), needs_approval=needs_approval)
     resp = await client.post("/api/v1/pair", json={"code": code, "device": {"name": "Bob", "profile": profile}})
     assert resp.status == 200, await resp.text()
     return await resp.json()
@@ -151,9 +146,8 @@ async def test_revoke_disconnects(client, store, broker, relay, clock):
     assert ws.close_code == CLOSE_UNAUTHORIZED
 
 
-async def test_waiting_for_approval(client, store, clock, approval):
-    approval["required"] = True
-    paired = await pair(client, store, clock)
+async def test_waiting_for_approval(client, store, clock):
+    paired = await pair(client, store, clock, needs_approval=True)
     assert paired["device"]["approved"] is False
     ws, reply = await connect(client, paired["token"])
     assert reply["code"] == "pending_approval"

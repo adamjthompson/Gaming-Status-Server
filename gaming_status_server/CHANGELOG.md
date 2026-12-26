@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- **Choose approval for each invite.** **Invite an Agent** has a **Requires approval** checkbox, off by default. When it's selected, the Agent waits for your approval after pairing. An Agent that would take over an existing sensor still always needs approval, unless the invite has its current device name.
+- **Choose when each invite expires.** Agent and friend invites have an **Expiration (hours)** field: 24 by default, and at most 168.
+- **The Invite lifetime and Approve new devices options are gone,** along with the `INVITE_HOURS` and `APPROVE_NEW_DEVICES` variables for Docker Compose. If you had **Approve new devices** on, select **Requires approval** on new invites instead.
+- **Agent invites still open when you update require approval,** because they were created without the choice. They keep their expiration.
+
 ## 0.8.0
 
 - **Clearer names for the lists.** **Devices** is now **Agents**, with two lists named for how each Agent reports: **Server** (paired with this Server) and **MQTT Broker** (reporting straight to your broker, called Agents on MQTT in 0.7.0). **Invite a device** is now **Invite an Agent**. Under **Friends**, **Add a Friend** offers **Invite a Friend** and **Accept an Invite** (were **Invite someone** and **Use an invite you received**), and both sections' invite lists are now **Open Invites**.

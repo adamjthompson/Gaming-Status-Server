@@ -144,7 +144,6 @@ def _too_slow() -> web.Response:
 def create_public_app(
     store: Store,
     relay: Relay,
-    approve_required: Callable[[], bool],
     limiter: FailureLimiter | None = None,
     clock: Callable[[], float] = time.time,
     proxy_header: str = "cloudflare",
@@ -218,7 +217,7 @@ def create_public_app(
             # switching to the Server, or someone else claiming its name.
             # Unless the invite's creator fixed that name, the owner decides.
             takes_over = await relay.sensor_exists(device_profile(device_info))
-            needs_approval = approve_required() or (takes_over and not invite.profile)
+            needs_approval = invite.needs_approval or (takes_over and not invite.profile)
             device, token = store.redeem(body.get("code"), device_info, needs_approval, now, takes_over)
         except PairingError as err:
             if err.code == "invalid_code":

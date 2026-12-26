@@ -43,8 +43,6 @@ class Settings:
     data_dir: Path
     mqtt: MqttSettings
     public_url: str | None
-    invite_hours: int
-    approve_new_devices: bool
     log_level: str
     public_port: int = PUBLIC_PORT
     admin_port: int = ADMIN_PORT
@@ -94,14 +92,6 @@ def parse_home_assistant_url(value: object) -> str:
             f"home_assistant_url must be an address like http://192.168.1.10:8123, not {text!r}."
         )
     return text.rstrip("/")
-
-
-def _clamp_hours(value: object) -> int:
-    try:
-        hours = int(value)
-    except (TypeError, ValueError):
-        return 24
-    return min(168, max(1, hours))
 
 
 def _proxy_header(value: object) -> str:
@@ -167,8 +157,6 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
             data_dir=data_dir,
             mqtt=await _supervisor_mqtt(env["SUPERVISOR_TOKEN"]),
             public_url=parse_public_url(options.get("public_url")),
-            invite_hours=_clamp_hours(options.get("invite_hours", 24)),
-            approve_new_devices=bool(options.get("approve_new_devices", False)),
             log_level=str(options.get("log_level", "info")),
             proxy_header=_proxy_header(options.get("proxy_header")),
             home_assistant_url=(
@@ -195,8 +183,6 @@ async def load_settings(env: dict[str, str] | None = None) -> Settings:
             ca_cert=env.get("MQTT_CA_CERT") or None,
         ),
         public_url=parse_public_url(env.get("PUBLIC_URL")),
-        invite_hours=_clamp_hours(env.get("INVITE_HOURS", 24)),
-        approve_new_devices=_truthy(env.get("APPROVE_NEW_DEVICES", "")),
         log_level=env.get("LOG_LEVEL", "info"),
         proxy_header=_proxy_header(env.get("PROXY_HEADER")),
         home_assistant_url=_standalone_home_assistant_url(env),

@@ -164,18 +164,13 @@ def test_retained_quota(store, monkeypatch):
 
 
 @pytest.fixture
-def approval():
-    return {"required": False}
-
-
-@pytest.fixture
-async def client(aiohttp_client, store, relay, clock, approval):
-    app = create_public_app(store, relay, lambda: approval["required"], FailureLimiter(3, 100, 900), clock)
+async def client(aiohttp_client, store, relay, clock):
+    app = create_public_app(store, relay, FailureLimiter(3, 100, 900), clock)
     return await aiohttp_client(app)
 
 
-async def pair_as(client, store, clock, profile, device_name=""):
-    _, code = store.create_invite("Laptop", 24, clock(), device_name)
+async def pair_as(client, store, clock, profile, device_name="", needs_approval=False):
+    _, code = store.create_invite("Laptop", 24, clock(), device_name, needs_approval=needs_approval)
     resp = await client.post("/api/v1/pair", json={"code": code, "device": {"name": profile, "profile": profile}})
     return resp.status, await resp.json(), code
 
@@ -212,7 +207,7 @@ async def test_relay_waits_instead_of_disconnecting(aiohttp_client, store, broke
         waits.append(seconds)
 
     relay = Relay(store, broker, clock=clock, monotonic=lambda: 0.0, sleep=sleep)
-    app = create_public_app(store, relay, lambda: False, FailureLimiter(), clock)
+    app = create_public_app(store, relay, FailureLimiter(), clock)
     client = await aiohttp_client(app)
     status, paired, _ = await pair_as(client, store, clock, "bob")
     ws, welcome = await connect(client, paired["token"])
@@ -266,9 +261,9 @@ async def test_cant_check_broker_means_approval(client, store, broker, clock):
     assert status == 200 and paired["device"]["approved"] is False
 
 
-async def test_approval_setting_still_applies(client, store, broker, clock, approval):
-    approval["required"] = True
-    status, paired, _ = await pair_as(client, store, clock, "bob", device_name="bob")
+async def test_requires_approval_applies_to_a_fixed_name_too(client, store, broker, clock):
+    broker.existing_sensors.add("bob")
+    status, paired, _ = await pair_as(client, store, clock, "bob", device_name="bob", needs_approval=True)
     assert paired["device"]["approved"] is False
 
 
