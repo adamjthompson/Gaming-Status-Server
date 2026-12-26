@@ -265,6 +265,15 @@ def create_admin_app(
             "qr_svg": qr_svg,
         })
 
+    async def set_invite_approval(request: web.Request) -> web.Response:
+        needs_approval = (await read_json(request)).get("needs_approval")
+        if not isinstance(needs_approval, bool):
+            return web.json_response({"error": "Choose whether the invite requires approval."}, status=400)
+        if not store.set_invite_approval(request.match_info["id"], needs_approval, clock()):
+            return web.json_response(
+                {"error": "This invite has already been used or has expired, so it can't be changed."}, status=409)
+        return web.json_response(status())
+
     async def delete_invite(request: web.Request) -> web.Response:
         store.delete_invite(request.match_info["id"])
         return web.json_response(status())
@@ -422,6 +431,7 @@ def create_admin_app(
         app.router.add_post("/api/friends/connect", connect_friend)
         app.router.add_post("/api/friends/{id}/{action}", friend_action)
     app.router.add_post("/api/invites", create_invite)
+    app.router.add_post("/api/invites/{id}/approval", set_invite_approval)
     app.router.add_post("/api/invites/{id}/delete", delete_invite)
     app.router.add_post("/api/devices/{id}/{action}", device_action)
     app.router.add_post("/api/agents/{profile}/{action}", agent_action)

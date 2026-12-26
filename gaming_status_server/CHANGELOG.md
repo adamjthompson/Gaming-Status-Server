@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+- **Choose approval after creating an invite.** **Requires approval** moved from the **Invite an Agent** form to the new invite, next to its code and link. It's saved as soon as you select it. It's still off by default, so select it before you send the invite.
+- **Change it later.** **Open Invites** has the same checkbox for each Agent invite, until the invite is used.
+- **The invite forms fit on one line.** Labels are now above the fields, and they stay visible while you type.
+
 ## 0.9.0
 
 - **Choose approval for each invite.** **Invite an Agent** has a **Requires approval** checkbox, off by default. When it's selected, the Agent waits for your approval after pairing. An Agent that would take over an existing sensor still always needs approval, unless the invite has its current device name.
