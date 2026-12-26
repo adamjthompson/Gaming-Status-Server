@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import signal
 import sys
@@ -66,6 +67,11 @@ async def run() -> None:
             "or set ADMIN_PASSWORD.", settings.admin_port,
         )
 
+    if settings.mode == "standalone":
+        for name in ("INVITE_HOURS", "APPROVE_NEW_DEVICES"):
+            if os.environ.get(name):
+                _LOG.warning("%s is no longer used: choose this for each invite in the web UI.", name)
+
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(settings.data_dir / "server.db")
     relay_broker = MqttBroker(settings.mqtt)
@@ -77,7 +83,7 @@ async def run() -> None:
     link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends,
                              agents=MqttAgents())
     public = web.AppRunner(create_public_app(
-        store, relay, lambda: settings.approve_new_devices, proxy_header=settings.proxy_header,
+        store, relay, proxy_header=settings.proxy_header,
         page=page, on_paired=link.changed, friends=friends,
     ))
     admin = web.AppRunner(create_admin_app(settings, store, relay, page=page, link=link, friends=friends),

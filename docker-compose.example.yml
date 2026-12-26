@@ -31,10 +31,6 @@ services:
       # The address remote devices and friends' Servers use: your tunnel's
       # public hostname.
       PUBLIC_URL: "https://gaming.example.com"
-      # Hours an invite works (1-168), and whether new devices wait for
-      # your approval.
-      INVITE_HOURS: "24"
-      APPROVE_NEW_DEVICES: "false"
       # How to find a visitor's real address behind the tunnel, for the limits
       # on each visitor (wrong invite codes, unfinished connections, and public
       # page requests): cloudflare (Cloudflare Tunnel), x_forwarded_for

@@ -23,18 +23,16 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 1. **Install the app** and start it.
 2. **Create a tunnel to port 8765.** With the Cloudflared app for Home Assistant, add a public hostname such as `gaming.example.com` with the service `http://homeassistant:8765`. If that doesn't connect, use your Home Assistant machine's IP address in place of `homeassistant`. Point the tunnel at port **8765 only**, never at the app's web UI.
 3. **Set the Public URL** option to the tunnel's address, such as `https://gaming.example.com`, and restart the app.
-4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Agents → Invite an Agent**, enter a name for the device and select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
+4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Agents → Invite an Agent**, enter a name for the device. Change the **Expiration (hours)** or select **Requires approval** if you need to, then select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
 5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
 
-Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open Invites** in the same section, where you can cancel them.
+Each invite works once, and only until it expires (after 24 hours unless you change it). An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open Invites** in the same section, where you can cancel them.
 
 ## Options
 
 | Option | What it does |
 |---|---|
 | **Public URL** | The address remote devices use, such as `https://gaming.example.com`. Invite links and QR codes are built from it, and friends' Servers connect to it. Without it, device invites show only a code, and you can't create friend invites. |
-| **Invite lifetime** | Hours an invite works before it expires (1–168, default 24). |
-| **Approve new devices** | A newly paired device waits until you approve it in the web UI before it can report. |
 | **Visitor address header** | How the Server finds each visitor's real address behind your tunnel, for its limits on each visitor: wrong invite codes, unfinished connections, and public page requests. `cloudflare` (the default) for a Cloudflare Tunnel; `x_forwarded_for` for Tailscale Funnel or a reverse proxy such as nginx, Caddy, or Traefik; `none` if nothing is in front of the Server. With the wrong setting, every visitor can look like the same address, or a visitor can pretend to be many. |
 | **Public page** | Serve Gaming Status's public page at the Server's public URL. Off by default. See [Public page](#public-page). |
 | **Home Assistant URL** | Where the Server fetches the public page from. Leave blank for Home Assistant on this machine (`http://homeassistant:8123`). Set it only if Home Assistant uses HTTPS itself (`https://homeassistant:8123`) or a different port. |
@@ -49,7 +47,7 @@ The web UI's **Agents** section has two lists, named for how each Agent reports 
 **Server** lists every device paired with this Server, with its status:
 
 - **Online** or **Offline**: whether it's connected right now.
-- **Waiting for approval**: paired, but waiting for you to select **Approve**. This happens when **Approve new devices** is on, or when the device takes over an existing sensor (see below).
+- **Waiting for approval**: paired, but waiting for you to select **Approve**. This happens when its invite had **Requires approval** selected, or when the device takes over an existing sensor (see below).
 - **Paused**: stopped for now with the **Pause** button. Its sensor shows Offline, and it keeps its pairing and its name. **Resume** lets it report again: it reconnects by itself within about a minute, with no new invite. The same button switches between **Pause** and **Resume**.
 - **Revoked**: cut off for good. Revoking takes effect right away, and the device needs a new invite to reconnect. You can also choose to remove its sensor, its update entity, and its Ubisoft data from Home Assistant. With Gaming Status 2026.12.11 or later, the sensor is also taken off its player, and the player's play history is kept. Leave that off if the computer now reports over MQTT. Use it when a device is lost or its pairing can't be trusted; use **Pause** to stop a device for a while. A revoked device stays listed for 30 days, then is removed automatically. **Remove** clears it sooner.
 - **Uses the name of an existing sensor**: shown with **Waiting for approval** when the device reports as a sensor Home Assistant already has, such as a computer that used to connect over MQTT. Approve it only if that's the computer you expect. After approval, selecting the ⓘ next to its status opens a line below the device saying it replaced that sensor.
@@ -58,11 +56,15 @@ The web UI's **Agents** section has two lists, named for how each Agent reports 
 
 **Sensor** is the device's sensor, such as `gsa_voidbox` for `sensor.gsa_voidbox`. Two devices can't use the same sensor.
 
+**Expiration (hours)** on an invite is how long it works if nobody uses it: 24 hours unless you change it, and at most 168 (a week). Friend invites have it too.
+
+**Requires approval** on an invite makes the device wait after pairing until you approve it. It's off unless you select it. Use it when the link might reach someone else. A device that would take over an existing sensor waits for approval either way, unless the invite has its **Current device name**. Invites marked "requires approval" under **Open Invites** have it on.
+
 **Player** on an invite (optional) names the Gaming Status player the device belongs to. The list appears once Gaming Status 2026.12.11 or later shares this broker. Choose a player, or **New player…** and a name. Once you've approved the device and its sensor appears in Home Assistant, Gaming Status adds the sensor to that player's **Gaming Status Agent Sensors**, or creates the new player with it. If the sensor already belongs to someone else, or the player was removed in the meantime, nothing changes, and **Settings → Repairs** says why.
 
 **Approval alerts:** the Server adds a **Devices waiting for approval** sensor to Home Assistant, under a **Gaming Status Server** device. Its state is how many devices are waiting, and its `devices` attribute lists their names, so you can use it in automations, for example to send a notification to your phone. Gaming Status 2026.12.11 or later also lists waiting devices in **Settings → Repairs** until you've approved or revoked them. From Gaming Status 2026.12.11, the issue links to this app's web UI, and selecting **Submit** in it approves all the devices it lists.
 
-**Current device name** on an invite (optional) fixes the name the device must report as, and a note under the form says so while it's filled in. Use it when you know the name, especially to move an existing device over: the device can then take over its sensor without waiting for approval, and the invite can't be used for any other sensor. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
+**Current device name** on an invite (optional) fixes the name the device must report as, and a note under the form says so while it's filled in. Use it when you know the name, especially to move an existing device over: the device can then take over its sensor without waiting for approval (unless you also select **Requires approval**), and the invite can't be used for any other sensor. To move a device that's already connected at home over to the Server, keep its device name in the Agent the same: its sensor, player assignment, and history carry over.
 
 ### MQTT Broker
 
@@ -114,7 +116,7 @@ This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's
 **Adding a friend**
 
 Only one of you needs a public URL: the one who sends the invite.
-1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section.
+1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name, change the **Expiration (hours)** if you need to, and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section.
 2. Your friend pastes it under **Accept an Invite** in their Server's web UI, with your name, and selects **Connect**.
 
 Each friend then has a card showing whether they're **Online**, who invited whom, and two lines: what you're sending them (**↑**) and what you're receiving from them (**↓**). While they're offline, the card also says when they last connected (**Last connected**). **Rename** changes the name you gave them.
@@ -144,7 +146,7 @@ What's shared for each player is what Gaming Status shows for them: their curren
 - With **Public page** on, only the public page's own addresses are passed on to Home Assistant, and only for reading. Images opened directly can't run scripts.
 - Each device may only report its own sensor and update entity, using exactly the topics and template Gaming Status Agent uses. It can't add other entities, change other devices' sensors, or reach any other part of Home Assistant.
 - Codes and device keys are stored only as hashes. Wrong codes are rate limited, so guessing one isn't practical. Device codes, friend codes, and friend leave requests each have their own limit, so filling one doesn't lock out the others.
-- **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, turn on **Approve new devices** or let it expire.
+- **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, cancel it under **Open Invites** and create a new one. If you can't be sure who'll see a link, select **Requires approval** or set a short **Expiration** when you create it.
 - A device can't take over a sensor Home Assistant already has unless the invite named it, or you approve it.
 - Devices can't add links or pictures to what Home Assistant shows, and each device has limits on message size, sending speed, and how much it stores on your broker.
 - Friends' Servers can only send the players you've added from them, within size and speed limits. Links in what they send are kept only for known game image services and Gaming Status's own artwork; anything else is removed. Images they send are accepted only if one of those players uses them, and only as PNG, JPEG, GIF, or WebP files of at most 512 KiB that match what the player's sensor says. A child's gaming activity you share is visible to that friend's household.

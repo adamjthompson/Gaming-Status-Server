@@ -164,7 +164,7 @@ async def test_invites_carry_the_player(aiohttp_client, tmp_path, store, relay, 
 
 async def test_pairing_tells_the_link(aiohttp_client, store, relay, clock):
     calls = []
-    client = await aiohttp_client(create_public_app(store, relay, lambda: False, clock=clock,
+    client = await aiohttp_client(create_public_app(store, relay, clock=clock,
                                                     on_paired=lambda: calls.append(1)))
     _, code = store.create_invite("Bob", 24, clock())
     resp = await client.post("/api/v1/pair", json={"code": code, "device": {"name": "Bob", "profile": "bob"}})

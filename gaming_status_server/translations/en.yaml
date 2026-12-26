@@ -6,16 +6,6 @@ configuration:
       https://gaming.example.com: your Cloudflare Tunnel or other public
       hostname. Invite links and QR codes are built from it, and friends'
       Servers connect to it, so friend invites need it.
-  invite_hours:
-    name: Invite lifetime
-    description: >-
-      Hours an invite code works before it expires, from 1 to 168. Each code
-      also stops working once it's used.
-  approve_new_devices:
-    name: Approve new devices
-    description: >-
-      A newly paired device waits until you approve it in the server's web UI
-      before it can report.
   proxy_header:
     name: Visitor address header
     description: >-

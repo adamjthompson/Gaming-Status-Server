@@ -79,7 +79,7 @@ class Side:
         self.changes += 1
 
     async def start(self, tmp_path):
-        app = create_public_app(self.store, self.relay, lambda: False, friends=self.friends, proxy_header="none")
+        app = create_public_app(self.store, self.relay, friends=self.friends, proxy_header="none")
         self.server = TestServer(app)
         await self.server.start_server()
         self.admin = create_admin_app(make_settings(tmp_path, public_url=self.url), self.store, self.relay,

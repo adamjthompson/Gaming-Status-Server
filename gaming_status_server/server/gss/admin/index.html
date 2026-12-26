@@ -30,6 +30,8 @@
   form { display: flex; gap: 8px; flex-wrap: wrap; }
   input[type=text], select { flex: 1 1 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
   select { flex: 0 1 200px; }
+  input[type=number] { width: 5em; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  form label.field { display: flex; align-items: center; gap: 8px; margin-right: 8px; }
   button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
   button.danger { color: var(--bad); }
@@ -150,11 +152,15 @@
         <input type="text" id="invite-device-name" maxlength="60" placeholder="Current device name (optional)" aria-label="Current device name in Gaming Status Agent (optional)">
         <select id="invite-player" aria-label="Gaming Status player (optional)" hidden></select>
         <input type="text" id="invite-new-player" maxlength="60" placeholder="New player's name" aria-label="New player's name" hidden>
+        <label class="field">Expiration (hours)
+          <input type="number" id="invite-hours" min="1" max="168" step="1" value="24" required></label>
+        <label class="field"><input type="checkbox" id="invite-approval"> Requires approval</label>
         <button class="primary" type="submit">Create invite</button>
       </form>
       <p class="warning" id="device-name-note" role="status" hidden></p>
       <p class="muted hint">Enter the current device name only for one of your own computers switching from MQTT:
-        it then takes over its existing sensor without needing your approval.
+        it then takes over its existing sensor without needing your approval, unless <b>Requires approval</b> is selected.
+        Without a device name, an Agent that would take over an existing sensor always waits for your approval.
         <span id="player-hint" hidden>Choose a player, and once the Agent is approved, Gaming Status adds its sensor to
         that player, or adds the new player with it.</span></p>
       <div id="invite-result" hidden>
@@ -202,6 +208,8 @@
           <p class="muted hint" style="margin:0">Their Server connects to yours, so yours needs its public URL set.</p>
           <form id="friend-invite-form">
             <input type="text" id="friend-label" maxlength="60" placeholder="Your friend's name" aria-label="Your friend's name">
+            <label class="field">Expiration (hours)
+              <input type="number" id="friend-invite-hours" min="1" max="168" step="1" value="24" required></label>
             <button class="primary" type="submit">Create invite</button>
           </form>
           <div id="friend-invite-result" hidden>
@@ -441,8 +449,7 @@ function button(text, onClick, cls) {
 function render() {
   const s = state.server;
   document.getElementById('sub').textContent =
-    `Version ${s.version} · Invites last ${s.invite_hours} h` + (s.approve_new_devices ? ' · New devices need approval' : '') +
-    ((state.public_page || {}).enabled ? ' · Public page on' : '');
+    `Version ${s.version}` + ((state.public_page || {}).enabled ? ' · Public page on' : '');
 
   const notices = document.getElementById('notices');
   notices.querySelectorAll('.config').forEach(n => n.remove());
@@ -568,6 +575,7 @@ function render() {
   renderInvites('device-invites', state.invites, (i) => {
     let invited = i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label;
     if (i.player) invited += i.new_player ? ` · new player ${i.player}` : ` · for ${i.player}`;
+    if (i.needs_approval) invited += ' · requires approval';
     return invited;
   }, (i) => `api/invites/${i.id}/delete`);
   renderFriends();
@@ -687,6 +695,7 @@ function moveToServer(a) {
   const name = profileOf(a.name) === a.profile ? a.name : a.profile;
   document.getElementById('invite-label').value = a.name;
   document.getElementById('invite-device-name').value = name;
+  document.getElementById('invite-approval').checked = false;
   updateDeviceNameNote();
   document.getElementById('invite-part').scrollIntoView({behavior: 'smooth', block: 'start'});
   document.getElementById('invite-label').focus({preventScroll: true});
@@ -953,16 +962,18 @@ function editReceiving(f) {
 document.getElementById('friend-invite-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = document.getElementById('friend-label');
+  const hours = document.getElementById('friend-invite-hours');
   const submit = event.target.querySelector('button');
   submit.disabled = true;
   try {
-    const result = await api('api/friends/invites', {label: input.value});
+    const result = await api('api/friends/invites', {label: input.value, hours: hours.valueAsNumber});
     document.getElementById('friend-invite-link').textContent = result.link;
     document.getElementById('friend-invite-expiry').textContent =
       `For ${result.invite.label}. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
       'Anyone with the link can use it until then, so send it only to that person.';
     document.getElementById('friend-invite-result').hidden = false;
     input.value = '';
+    hours.value = hours.defaultValue;
     await refresh();
   } catch (err) { showError(err.message); } finally { submit.disabled = false; }
 });
@@ -1010,6 +1021,8 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
   const deviceName = document.getElementById('invite-device-name');
   const playerSelect = document.getElementById('invite-player');
   const newPlayer = document.getElementById('invite-new-player');
+  const hours = document.getElementById('invite-hours');
+  const approval = document.getElementById('invite-approval');
   const isNew = !playerSelect.hidden && playerSelect.value === NEW_PLAYER;
   const player = playerSelect.hidden ? '' : isNew ? newPlayer.value.trim() : playerSelect.value;
   if (isNew && !player) { showError('Enter the new player\'s name.'); newPlayer.focus(); return; }
@@ -1017,7 +1030,8 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
   submit.disabled = true;
   try {
     const result = await api('api/invites', {label: input.value, device_name: deviceName.value,
-                                             player, new_player: isNew});
+                                             player, new_player: isNew,
+                                             hours: hours.valueAsNumber, needs_approval: approval.checked});
     document.getElementById('invite-code').textContent = result.code;
     document.getElementById('invite-link-row').hidden = !result.link;
     document.getElementById('invite-link').textContent = result.link || '';
@@ -1028,6 +1042,7 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
       (result.invite.profile ? `, only for the Agent that reports as sensor.gsa_${result.invite.profile}` : '') +
       (result.invite.player ? (result.invite.new_player ? `, as new player ${result.invite.player}` : `, for player ${result.invite.player}`) : '') +
       `. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
+      (result.invite.needs_approval ? 'Once it\'s used, the Agent waits for your approval. ' : '') +
       'Anyone with the link can use it until then, so send it only to that person.';
     document.getElementById('invite-result').hidden = false;
     input.value = '';
@@ -1036,6 +1051,8 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
     playerSelect.value = '';
     newPlayer.value = '';
     newPlayer.hidden = true;
+    hours.value = hours.defaultValue;
+    approval.checked = false;
     await refresh();
   } catch (err) {
     showError(err.message);

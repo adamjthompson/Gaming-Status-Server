@@ -130,11 +130,11 @@ async def page(ha_url, page_clock):
 
 @pytest.fixture
 async def client(aiohttp_client, store, relay, page):
-    return await aiohttp_client(create_public_app(store, relay, lambda: False, page=page))
+    return await aiohttp_client(create_public_app(store, relay, page=page))
 
 
 async def test_off_unless_switched_on(aiohttp_client, store, relay):
-    client = await aiohttp_client(create_public_app(store, relay, lambda: False))
+    client = await aiohttp_client(create_public_app(store, relay))
     for path in ("/gaming_status/public", "/api/gaming_status/public.json"):
         assert (await client.get(path)).status == 404
 
@@ -242,7 +242,7 @@ async def test_redirect_counts_as_unavailable(client, page):
 
 async def test_unreachable_home_assistant(aiohttp_client, store, relay, unused_tcp_port):
     proxy = PageProxy(f"http://127.0.0.1:{unused_tcp_port}")
-    client = await aiohttp_client(create_public_app(store, relay, lambda: False, page=proxy))
+    client = await aiohttp_client(create_public_app(store, relay, page=proxy))
     resp = await client.get("/gaming_status/public")
     assert resp.status == 502
     assert resp.headers["Cache-Control"] == "no-store"
@@ -386,7 +386,7 @@ async def test_bare_address_opens_the_page(client, ha):
 
 
 async def test_bare_address_without_the_page(aiohttp_client, store, relay):
-    client = await aiohttp_client(create_public_app(store, relay, lambda: False))
+    client = await aiohttp_client(create_public_app(store, relay))
     resp = await client.get("/", allow_redirects=False)
     assert resp.status == 200
     assert await resp.text() == "Gaming Status Server\n"

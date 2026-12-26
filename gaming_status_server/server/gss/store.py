@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS invites (
     device_id   TEXT,
     profile     TEXT,
     player      TEXT,
-    new_player  INTEGER NOT NULL DEFAULT 0
+    new_player  INTEGER NOT NULL DEFAULT 0,
+    needs_approval INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS devices (
     id          TEXT PRIMARY KEY,
@@ -107,6 +108,8 @@ _ADDED_COLUMNS = (
     ("devices", "clear_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("friend_topics", "digest", "TEXT"),
     ("friend_topics", "size", "INTEGER NOT NULL DEFAULT 0"),
+    # 1: an invite from before 0.9.0, made without this choice, asks first.
+    ("invites", "needs_approval", "INTEGER NOT NULL DEFAULT 1"),
 )
 
 # Revoked devices stay listed this long, then are removed automatically.
@@ -145,6 +148,8 @@ class Invite:
     # whether Gaming Status should add that player.
     player: str | None = None
     new_player: bool = False
+    # Its device waits for the owner's approval before it can report.
+    needs_approval: bool = False
 
 
 @dataclass(frozen=True)
@@ -274,12 +279,14 @@ class Store:
     # --- invites ---------------------------------------------------------
 
     def create_invite(self, label: str, hours: int, now: float, profile: str = "",
-                      player: str = "", new_player: bool = False) -> tuple[Invite, str]:
+                      player: str = "", new_player: bool = False,
+                      needs_approval: bool = False) -> tuple[Invite, str]:
         """A new single-use invite and its code (returned only this once).
 
         With a profile, only a device reporting as that profile can use it.
         With a player, the device's sensor is offered to that Gaming Status
         player once the device is approved (new_player: add the player).
+        With needs_approval, the device waits for the owner after pairing.
         """
         label = _clip(label, MAX_LABEL) or "New device"
         fixed = sanitize_profile(profile) if _clip(profile, MAX_LABEL) else None
@@ -288,12 +295,12 @@ class Store:
             code = new_invite_code()
             try:
                 invite = Invite(uuid.uuid4().hex, label, now, now + hours * 3600, fixed,
-                                player_name, bool(player_name and new_player))
+                                player_name, bool(player_name and new_player), needs_approval)
                 self._db.execute(
-                    "INSERT INTO invites (id, code_hash, label, created_at, expires_at, profile, player, new_player) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO invites (id, code_hash, label, created_at, expires_at, profile, player, new_player, "
+                    "needs_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at,
-                     invite.profile, invite.player, int(invite.new_player)),
+                     invite.profile, invite.player, int(invite.new_player), int(invite.needs_approval)),
                 )
                 return invite, code
             except sqlite3.IntegrityError:
@@ -301,11 +308,12 @@ class Store:
 
     def active_invites(self, now: float) -> list[Invite]:
         rows = self._db.execute(
-            "SELECT id, label, created_at, expires_at, profile, player, new_player FROM invites "
+            "SELECT id, label, created_at, expires_at, profile, player, new_player, needs_approval FROM invites "
             "WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC",
             (now,),
         )
-        return [Invite(**{**dict(r), "new_player": bool(r["new_player"])}) for r in rows]
+        return [Invite(**{**dict(r), "new_player": bool(r["new_player"]),
+                          "needs_approval": bool(r["needs_approval"])}) for r in rows]
 
     def delete_invite(self, invite_id: str) -> bool:
         return self._db.execute("DELETE FROM invites WHERE id = ? AND used_at IS NULL", (invite_id,)).rowcount > 0
@@ -322,13 +330,13 @@ class Store:
             raise _invalid()
         profile = device_profile(device_info)
         row = self._db.execute(
-            "SELECT id, label, created_at, expires_at, profile FROM invites "
+            "SELECT id, label, created_at, expires_at, profile, needs_approval FROM invites "
             "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
             (hash_secret(code), now),
         ).fetchone()
         if row is None:
             raise _invalid()
-        invite = Invite(**dict(row))
+        invite = Invite(**{**dict(row), "needs_approval": bool(row["needs_approval"])})
         if invite.profile and profile != invite.profile:
             raise PairingError(
                 "profile_mismatch",

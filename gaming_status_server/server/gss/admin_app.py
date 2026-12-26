@@ -36,6 +36,11 @@ if TYPE_CHECKING:
 _STATIC = Path(__file__).parent / "admin"
 _PROFILE = re.compile(r"[a-z0-9_]{1,100}")
 
+# How long an invite works, in hours.
+DEFAULT_INVITE_HOURS = 24
+MAX_INVITE_HOURS = 168
+_BAD_HOURS = f"Expiration must be a whole number of hours from 1 to {MAX_INVITE_HOURS}."
+
 # What an Agent's diagnostics error codes mean, for the web UI.
 _DIAGNOSTICS_ERRORS = {
     "turned_off": "Remote diagnostics is turned off on this computer: Allow Remote Diagnostics in "
@@ -83,6 +88,14 @@ def host_allowed(host_header: str | None, extra_hosts: tuple[str, ...]) -> bool:
     if host in (own, f"{own}.local"):
         return True
     return host in extra_hosts
+
+
+def _invite_hours(body: dict) -> int | None:
+    """The hours a new invite lasts, or None if they aren't valid."""
+    hours = body.get("hours", DEFAULT_INVITE_HOURS)
+    if type(hours) is not int or not 1 <= hours <= MAX_INVITE_HOURS:
+        return None
+    return hours
 
 
 def _password_ok(header: str, password: str) -> bool:
@@ -157,7 +170,8 @@ def create_admin_app(
     def invite_json(invite: Invite) -> dict:
         return {"id": invite.id, "label": invite.label, "created_at": invite.created_at,
                 "expires_at": invite.expires_at, "profile": invite.profile,
-                "player": invite.player, "new_player": invite.new_player}
+                "player": invite.player, "new_player": invite.new_player,
+                "needs_approval": invite.needs_approval}
 
     def friend_json(f: Friend, self_links: dict[str, str]) -> dict:
         return {
@@ -197,8 +211,6 @@ def create_admin_app(
                 "version": __version__,
                 "mode": settings.mode,
                 "public_url": settings.public_url,
-                "invite_hours": settings.invite_hours,
-                "approve_new_devices": settings.approve_new_devices,
             },
             "public_page": page.status_json() if page else {"enabled": False},
             # Gaming Status's players for the invite form; None until Gaming
@@ -236,9 +248,13 @@ def create_admin_app(
 
     async def create_invite(request: web.Request) -> web.Response:
         body = await read_json(request)
-        invite, code = store.create_invite(str(body.get("label") or ""), settings.invite_hours, clock(),
+        hours = _invite_hours(body)
+        if hours is None:
+            return web.json_response({"error": _BAD_HOURS}, status=400)
+        invite, code = store.create_invite(str(body.get("label") or ""), hours, clock(),
                                            str(body.get("device_name") or ""),
-                                           str(body.get("player") or ""), body.get("new_player") is True)
+                                           str(body.get("player") or ""), body.get("new_player") is True,
+                                           needs_approval=body.get("needs_approval") is True)
         shown = format_code(code)
         link = f"{settings.public_url}/pair/{shown}" if settings.public_url else None
         qr_svg = segno.make(link, error="m").svg_inline(scale=5, dark="#111", light="#fff") if link else None
@@ -289,7 +305,10 @@ def create_admin_app(
         if not settings.public_url:
             return web.json_response(
                 {"error": "Set the Server's public URL first: your friend's Server connects to it."}, status=400)
-        invite, code = store.create_friend_invite(str(body.get("label") or ""), settings.invite_hours, clock())
+        hours = _invite_hours(body)
+        if hours is None:
+            return web.json_response({"error": _BAD_HOURS}, status=400)
+        invite, code = store.create_friend_invite(str(body.get("label") or ""), hours, clock())
         return web.json_response({
             "invite": friend_invite_json(invite),
             "code": format_code(code),

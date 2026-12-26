@@ -38,7 +38,7 @@ Store the token encrypted (Windows: DPAPI, as the MQTT password is stored today)
 
 **`approved` can be `false`.** The device is then paired but waits for the Server's owner. Connecting closes with 4003 until they approve it. This happens when:
 
-- the owner turned on **Approve new devices**;
+- the owner selected **Requires approval** on the invite (before 0.9.0, the **Approve new devices** option applied to every invite);
 - Home Assistant already has a sensor for this profile (`homeassistant/sensor/gsa_<profile>/config` is on the broker), and the invite didn't name this device. A leaked invite then can't take over someone's existing sensor without the owner noticing;
 - the Server couldn't check the broker for an existing sensor.
 
@@ -281,7 +281,7 @@ Two Servers can share their owners' Gaming Status players with each other. Only 
 
 ### Linking
 
-1. The host's web UI creates a friend invite: a code like device invites, as a link `https://<host>/friend/XXXX-XXXX`. It works once and expires after the **Invite lifetime**.
+1. The host's web UI creates a friend invite: a code like device invites, as a link `https://<host>/friend/XXXX-XXXX`. It works once and expires after the hours set under **Expiration** (24 by default).
 2. The guest's Server sends `POST /api/v1/friend/pair` to the host with `{"code": "XXXX-XXXX", "version": "0.6.0"}`. The host answers `{"protocol": 2, "key": "gssf_…", "websocket": "/api/v1/friend"}` (`1` before 0.6.5, which nothing reads). The guest reads at most 16 KiB of the answer. Wrong codes are rate limited the same way as device pairing, with a limit of their own. The host stores only the key's hash, and the guest stores the key.
 3. The guest opens the WebSocket at `/api/v1/friend` with the header `Authorization: Bearer gssf_…`, and sends `{"type": "hello", "protocol": 2, "version": "…"}`. The host answers `{"type": "welcome", "protocol": 2, "version": "…"}`. The guest reconnects by itself, with backoff, whenever the link drops.
    - The host checks the key before it accepts the connection. Without a valid key, the connection may only carry messages of up to 4 KiB, without compression, so it can't make the host hold or read megabytes. A protocol 1 hello, which carried the key in the hello, is answered with `unsupported_protocol`.

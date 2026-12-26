@@ -105,8 +105,6 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         data_dir=tmp_path,
         mqtt=MqttSettings(host="localhost"),
         public_url="https://gaming.example.com",
-        invite_hours=24,
-        approve_new_devices=False,
         log_level="info",
         admin_allowed_clients=(),
         admin_allowed_hosts=(),
