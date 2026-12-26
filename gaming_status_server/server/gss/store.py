@@ -315,6 +315,13 @@ class Store:
         return [Invite(**{**dict(r), "new_player": bool(r["new_player"]),
                           "needs_approval": bool(r["needs_approval"])}) for r in rows]
 
+    def set_invite_approval(self, invite_id: str, needs_approval: bool, now: float) -> bool:
+        """False if the invite has been used, has expired, or was canceled."""
+        return self._db.execute(
+            "UPDATE invites SET needs_approval = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+            (int(needs_approval), invite_id, now),
+        ).rowcount > 0
+
     def delete_invite(self, invite_id: str) -> bool:
         return self._db.execute("DELETE FROM invites WHERE id = ? AND used_at IS NULL", (invite_id,)).rowcount > 0
 
@@ -371,7 +378,7 @@ class Store:
         try:
             self.check_invite(code_text, device_info, now)
             row = self._db.execute(
-                "SELECT id, label, player, new_player FROM invites "
+                "SELECT id, label, player, new_player, needs_approval FROM invites "
                 "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
                 (hash_secret(code), now),
             ).fetchone()
@@ -384,7 +391,9 @@ class Store:
                 version=_clip(device_info.get("version"), MAX_FIELD),
                 created_at=now,
                 last_seen=None,
-                approved=not approve_required,
+                # The invite's own choice is read again here, as the owner can
+                # change it until the invite is used.
+                approved=not (approve_required or row["needs_approval"]),
                 revoked=False,
                 takes_over=takes_over,
                 player=row["player"],

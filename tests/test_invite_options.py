@@ -96,3 +96,48 @@ async def test_removed_options_are_ignored(tmp_path, monkeypatch):
     assert (await load_settings({"SUPERVISOR_TOKEN": "t", "GSS_DATA_DIR": str(tmp_path)})).mode == "app"
     env = {"MQTT_HOST": "x", "GSS_DATA_DIR": str(tmp_path / "none"), "INVITE_HOURS": "48", "APPROVE_NEW_DEVICES": "true"}
     assert (await load_settings(env)).mode == "standalone"
+
+
+# --- Requires approval, changed after the invite was created (0.9.1) ---------
+
+async def test_approval_can_be_changed_until_the_invite_is_used(aiohttp_client, admin, store, relay, clock):
+    public = await aiohttp_client(create_public_app(store, relay, clock=clock))
+    for name, choices in (("ask", [True]), ("trust", [True, False])):
+        made = await (await admin.post("/api/invites", json={"label": name})).json()
+        path = f"/api/invites/{made['invite']['id']}/approval"
+        for choice in choices:
+            resp = await admin.post(path, json={"needs_approval": choice})
+            assert resp.status == 200
+            invites = {i["label"]: i["needs_approval"] for i in (await resp.json())["invites"]}
+            assert invites[name] is choice
+        resp = await public.post("/api/v1/pair", json={"code": made["code"], "device": {"profile": name}})
+        assert (await resp.json())["device"]["approved"] is (not choices[-1])
+        # Too late now, and the paired device keeps its approval.
+        resp = await admin.post(path, json={"needs_approval": not choices[-1]})
+        assert resp.status == 409
+    assert {d.profile: d.approved for d in store.devices()} == {"ask": False, "trust": True}
+
+
+async def test_approval_refusals(admin, store, clock):
+    invite, _ = store.create_invite("Sam", 1, clock())
+    path = f"/api/invites/{invite.id}/approval"
+    for body in ({}, {"needs_approval": "yes"}, {"needs_approval": 1}):
+        assert (await admin.post(path, json=body)).status == 400
+    assert (await admin.post("/api/invites/nope/approval", json={"needs_approval": True})).status == 409
+    clock.now += 3601
+    assert (await admin.post(path, json={"needs_approval": True})).status == 409
+
+
+async def test_approval_selected_while_a_device_is_pairing(aiohttp_client, admin, store, relay, clock, monkeypatch):
+    """The Server asks Home Assistant about the sensor before it pairs a
+    device. A choice made during that wait counts."""
+    made = await (await admin.post("/api/invites", json={"label": "Sam"})).json()
+
+    async def owner_decides(_profile):
+        store.set_invite_approval(made["invite"]["id"], True, clock())
+        return False
+
+    monkeypatch.setattr(relay, "sensor_exists", owner_decides)
+    public = await aiohttp_client(create_public_app(store, relay, clock=clock))
+    resp = await public.post("/api/v1/pair", json={"code": made["code"], "device": {"profile": "sam"}})
+    assert (await resp.json())["device"]["approved"] is False
