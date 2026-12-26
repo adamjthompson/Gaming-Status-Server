@@ -46,7 +46,7 @@ def test_reads_an_agent(agents, clock):
         "profile": "bob", "name": "Bob", "status": "online", "game": "Hades", "launcher": "Steam",
         "machine": "GAMING-PC", "os": "Windows", "agent": "windows", "version": "1.7.3",
         "latest_version": "1.7.4", "seen_at": clock.now, "update_available": True,
-        "can_install": False, "update_in_progress": False,
+        "can_install": False, "update_in_progress": False, "update_note": None,
     }
 
 

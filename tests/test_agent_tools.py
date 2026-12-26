@@ -76,6 +76,38 @@ def test_reads_install_support_and_progress(clock):
     assert agents.get("bob").can_install is True
 
 
+def test_reads_the_update_note(clock):
+    """The Windows Agent says when an install waits for a game to end."""
+    agents = MqttAgents(clock)
+    add_agent(agents)
+    note = lambda: agents.as_json()[0]["update_note"]  # noqa: E731
+
+    def update(**more):
+        agents.message("homeassistant/update/gsa_bob/state",
+                       json.dumps({"installed_version": "1.7.4", "latest_version": "1.7.5", **more}).encode(), False)
+
+    assert note() is None
+    waiting = "The update installs when the current game ends."
+    update(in_progress=False, release_summary=waiting)
+    assert note() == waiting
+    assert agents.get("bob").update_json()["update_note"] == waiting
+    # Cleared by an empty note, by an Agent that doesn't send one, and with
+    # the update entity.
+    update(release_summary="")
+    assert note() is None
+    update(release_summary=waiting)
+    update()
+    assert note() is None
+    update(release_summary=waiting)
+    agents.message("homeassistant/update/gsa_bob/state", b"", False)
+    assert note() is None
+    # Only short, single-line text.
+    update(release_summary="a\n" * 500)
+    assert "\n" not in note() and len(note()) <= 100
+    update(release_summary={"a": 1})
+    assert note() is None
+
+
 async def test_subscribes_to_agent_topics(link, broker):
     subs = broker.sessions[-1].subscriptions
     assert {"homeassistant/update/+/config", DIAGNOSTICS_REPLIES} <= subs

@@ -528,7 +528,7 @@ function render() {
           'warning'));
       }
     }
-    notes.push(...updateNotes(d.update));
+    notes.push(...updateNotes(d.update, d.online));
     if (d.reporting_over_mqtt) notes.push('Reporting straight to your MQTT broker instead of this Server.');
     if (d.revoked && d.revoked_at) {
       notes.push(`Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`);
@@ -565,7 +565,7 @@ function render() {
     const actions = el('td', null, 'actions');
     if (!d.revoked) {
       if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
-      if (d.approved && d.online) actions.append(...agentTools(d.profile, d.label, d.update));
+      if (d.approved && d.online) actions.append(...agentTools(d.profile, d.label, d.update, d.id));
       // One button, in one place: Pause while active, Resume while paused.
       if (d.approved) {
         actions.append(iconButton(d.paused ? 'resume' : 'pause', d.paused ? 'Resume' : 'Pause',
@@ -645,12 +645,16 @@ function markUpdate(info, profile, update) {
   };
 }
 
-// An Agent's update, for the notes behind its ⓘ.
-function updateNotes(update) {
+// An Agent's update, for the notes behind its ⓘ. Its own note, as when an
+// install waits for a game to end, only counts while it's online: a waiting
+// install is lost when the Agent stops.
+function updateNotes(update, online) {
   if (!update) return [];
   if (update.update_in_progress) return [`Updating to ${update.latest_version || 'a new version'}…`];
-  return update.update_available && update.latest_version
-    ? [{text: `Update ${update.latest_version} available`, cls: 'update-note'}] : [];
+  if (!update.update_available || !update.latest_version) return [];
+  const notes = [{text: `Update ${update.latest_version} available`, cls: 'update-note'}];
+  if (online && update.update_note) notes.push(update.update_note);
+  return notes;
 }
 
 // One line behind an ⓘ: text, or {text, cls} for one shown differently.
@@ -659,12 +663,16 @@ function noteLine(note) {
 }
 
 // Install update and Diagnostics, for an online Agent (paired or on MQTT).
-function agentTools(profile, name, update) {
+// key is its row's in openNotes.
+function agentTools(profile, name, update, key) {
   const tools = [];
   if (update && update.can_install && update.update_available && !update.update_in_progress) {
     tools.push(iconButton('install', 'Install update', async () => {
-      if (!confirm(`Install Gaming Status Agent ${update.latest_version} on ${name}? The Agent restarts to finish.`)) return;
-      state = await api(`api/agents/${profile}/install`, {}); render();
+      if (!confirm(`Install Gaming Status Agent ${update.latest_version} on ${name}? The Agent restarts to finish. If a game is running there, it waits until the game ends.`)) return;
+      state = await api(`api/agents/${profile}/install`, {});
+      // Its answer, waiting or updating, shows behind the ⓘ.
+      openNotes.add(key);
+      render();
     }, '', `install ${update.latest_version} on this computer, as Home Assistant's Install button does.`));
   }
   tools.push(iconButton('diagnostics', 'Diagnostics', () => showDiagnostics(profile, name), '',
@@ -762,7 +770,7 @@ function renderMqttAgents() {
     // An Agent too old to say may still be playing: its game shows anyway.
     if (a.game) notes.push(a.launcher ? `Playing ${a.game} on ${a.launcher}` : `Playing ${a.game}`);
     else if (a.status === 'online') notes.push('Not playing');
-    notes.push(...updateNotes(a));
+    notes.push(...updateNotes(a, a.status === 'online'));
     if (a.machine) notes.push(`Computer: ${a.machine}`);
     if (a.status === 'unknown') {
       notes.push('This Agent is too old to say whether it\'s running. Update it to see Online or Offline here.');
@@ -795,7 +803,7 @@ function renderMqttAgents() {
     tr.append(agentCell(agentName(a.agent) || a.os, a.version));
     tr.append(el('td', a.status === 'online' ? 'Now' : a.seen_at ? ago(a.seen_at) : '—', 'hide-narrow muted'));
     const actions = el('td', null, 'actions');
-    if (a.status === 'online') actions.append(...agentTools(a.profile, a.name, a));
+    if (a.status === 'online') actions.append(...agentTools(a.profile, a.name, a, key));
     if (a.status !== 'online') {
       actions.append(iconButton('remove', 'Remove', async () => {
         if (!await askRemove(a)) return;

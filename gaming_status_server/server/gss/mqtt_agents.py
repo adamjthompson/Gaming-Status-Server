@@ -98,6 +98,9 @@ class MqttAgent:
     # The update entity has Install: the Agent can replace itself.
     can_install: bool = False
     update_in_progress: bool = False
+    # What the Agent says about its update, as when an install waits for a
+    # game to end.
+    update_note: str | None = None
     # When a state arrived live. None for one the broker had stored, whose
     # age isn't known.
     seen_at: float | None = None
@@ -122,6 +125,7 @@ class MqttAgent:
             "update_available": self.update_available(),
             "can_install": self.can_install,
             "update_in_progress": self.update_in_progress,
+            "update_note": self.update_note,
         }
 
     def as_json(self) -> dict:
@@ -222,10 +226,12 @@ class MqttAgents:
             if not payload:
                 agent.installed_version = agent.latest_version = None
                 agent.update_in_progress = False
+                agent.update_note = None
             return
         agent.installed_version = _known(data.get("installed_version"))
         agent.latest_version = _known(data.get("latest_version"))
         agent.update_in_progress = data.get("in_progress") is True
+        agent.update_note = _text(data.get("release_summary"))
 
     def get(self, profile: str) -> MqttAgent | None:
         return self._agents.get(profile)
