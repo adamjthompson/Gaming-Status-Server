@@ -23,10 +23,10 @@ Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0)
 1. **Install the app** and start it.
 2. **Create a tunnel to port 8765.** With the Cloudflared app for Home Assistant, add a public hostname such as `gaming.example.com` with the service `http://homeassistant:8765`. If that doesn't connect, use your Home Assistant machine's IP address in place of `homeassistant`. Point the tunnel at port **8765 only**, never at the app's web UI.
 3. **Set the Public URL** option to the tunnel's address, such as `https://gaming.example.com`, and restart the app.
-4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Agents → Invite an Agent**, enter a name for the device and select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
+4. **Invite a device.** Open the app's web UI (**Gaming Status Server** in the sidebar). Under **Agents → Invite an Agent**, enter a name for the device. Change the **Expiration (hours)** or select **Requires approval** if you need to, then select **Create invite**. Send the person the invite link. They paste it into the Agent's **Connect to Gaming Status Server** option. On a Steam Deck, it's easier to type the server address and the 8-character code.
 5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
 
-Each invite works once and only for a limited time. An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open Invites** in the same section, where you can cancel them.
+Each invite works once, and only until it expires (after 24 hours unless you change it). An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open Invites** in the same section, where you can cancel them.
 
 ## Options
 
@@ -116,7 +116,7 @@ This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's
 **Adding a friend**
 
 Only one of you needs a public URL: the one who sends the invite.
-1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section.
+1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name, change the **Expiration (hours)** if you need to, and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section.
 2. Your friend pastes it under **Accept an Invite** in their Server's web UI, with your name, and selects **Connect**.
 
 Each friend then has a card showing whether they're **Online**, who invited whom, and two lines: what you're sending them (**↑**) and what you're receiving from them (**↓**). While they're offline, the card also says when they last connected (**Last connected**). **Rename** changes the name you gave them.
