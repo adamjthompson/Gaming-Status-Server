@@ -215,7 +215,7 @@ The Server also checks discovery configs (`homeassistant/sensor/gsa_<profile>/co
 State payloads are checked too:
 
 - **Sensor state** (`homeassistant/sensor/gsa_<profile>/state`, and any other topic under `homeassistant/sensor/gsa_<profile>/` but its config): if it's a JSON object, it can't set a link or a picture: `entity_picture`, `configuration_url`, `release_url`, `via_device`, `via_device_id`, and their abbreviated forms are refused, whatever their case.
-- **Update state** (`homeassistant/update/gsa_<profile>/state`): a JSON object with only `installed_version`, `latest_version`, `title`, `release_summary`, `release_url`, `in_progress`, and `update_percentage`. `release_url` must start with `https://github.com/adamjthompson/Gaming-Status-Agent/` or, from 0.8.0, `https://github.com/adamjthompson/Gaming-Status-Decky/`, and `title` and `release_summary` can't contain links.
+- **Update state** (`homeassistant/update/gsa_<profile>/state`): a JSON object with only `installed_version`, `latest_version`, `title`, `release_summary`, `release_url`, `in_progress`, and `update_percentage`. `release_url` must start with `https://github.com/adamjthompson/Gaming-Status-Agent/` or, from 0.8.0, `https://github.com/adamjthompson/Gaming-Status-Decky/`, and `title` and `release_summary` can't contain links. From 0.9.2, the web UI shows the first 100 characters of `release_summary` with an available update. The Windows Agent uses it to say that an install is waiting for a game to end.
 
 Size limits per payload: 16 KiB for discovery configs, 64 KiB for other `homeassistant/…` topics, 256 KiB for Ubisoft icons, and 1 MiB for anything else under `gaming_status_agent/<profile>/`.
 

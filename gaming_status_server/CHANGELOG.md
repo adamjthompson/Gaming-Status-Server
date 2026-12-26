@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.2
+
+- **See when an update is waiting for a game to end.** If you select **Install update** while a game is running on that computer, the ⓘ next to its status now says "The update installs when the current game ends." This needs Gaming Status Agent 2026.12.10 or later (Windows 1.7.5).
+- **The ⓘ opens when you select Install update,** so you can see whether the update is waiting or installing.
+
 ## 0.9.1
 
 - **Choose approval after creating an invite.** **Requires approval** moved from the **Invite an Agent** form to the new invite, next to its code and link. It's saved as soon as you select it. It's still off by default, so select it before you send the invite.
