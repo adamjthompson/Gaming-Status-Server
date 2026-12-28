@@ -17,8 +17,9 @@ message has a size limit.
 
 from __future__ import annotations
 
-import json
 import re
+
+from .jsonutil import load_json
 
 MAX_TOPIC_LENGTH = 256
 
@@ -117,6 +118,13 @@ def max_payload(profile: str, topic: str) -> int:
 
 def check_publish(profile: str, topic: object, payload: bytes) -> str | None:
     """None if the device may publish this, otherwise the reason it may not."""
+    try:
+        return _check_publish(profile, topic, payload)
+    except RecursionError:
+        return "That message is nested too deeply."
+
+
+def _check_publish(profile: str, topic: object, payload: bytes) -> str | None:
     if not topic_allowed(profile, topic):
         return "That topic belongs to another device or isn't a Gaming Status Agent topic."
     limit = max_payload(profile, topic)
@@ -137,9 +145,15 @@ def check_publish(profile: str, topic: object, payload: bytes) -> str | None:
     return None
 
 
+# What Home Assistant would show as a link in an update's notes: a full
+# address, a www. one, a Markdown link ([text](address), [text][name], or
+# the [name]: address it refers to), or HTML.
+_LINK_TEXT = re.compile(r"://|www\.|\]\s*[(\[:]|<", re.IGNORECASE)
+
+
 def _json_object(payload: bytes) -> dict | None:
     try:
-        value = json.loads(payload)
+        value = load_json(payload)
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
@@ -168,14 +182,14 @@ def _check_update_state(payload: bytes) -> str | None:
     for key in ("title", "release_summary"):
         text = state.get(key)
         if text is not None and (not isinstance(text, str) or len(text) > 255
-                                 or "://" in text or "](" in text or "<" in text):
+                                 or _LINK_TEXT.search(text)):
             return f"The update entity's {key} must be short plain text, without links."
     return None
 
 
 def _check_discovery(profile: str, topic: str, payload: bytes) -> str | None:
     try:
-        config = json.loads(payload)
+        config = load_json(payload)
     except ValueError:
         return "The discovery config isn't valid JSON."
     if not isinstance(config, dict):

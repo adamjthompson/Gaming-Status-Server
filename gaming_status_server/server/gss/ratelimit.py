@@ -1,8 +1,9 @@
 """Limits for requests that aren't authenticated yet.
 
-FailureLimiter: each address gets a few wrong codes per window, and all
-addresses together get a fixed number, so guessing a code stays impractical
-even from many addresses. Successful pairings don't count.
+FailureLimiter: each address gets a few wrong codes (or passwords) per
+window. Once all addresses together reach a fixed number, each gets only one,
+so guessing stays impractical even from many addresses, and nobody else's
+wrong codes can lock out someone with a right one. Right codes don't count.
 
 PendingLimiter: how many pairing requests and not-yet-identified device
 connections may be open at once, per address and overall, so slow or idle
@@ -73,37 +74,40 @@ class PendingLimiter:
 
 
 class FailureLimiter:
-    def __init__(self, per_address: int = 10, overall: int = 100, window: float = 15 * 60):
+    def __init__(self, per_address: int = 10, overall: int = 500, window: float = 15 * 60):
         self.per_address = per_address
         self.overall = overall
         self.window = window
         self._by_address: dict[str, deque[float]] = {}
-        self._all: deque[float] = deque()
+        self._all: deque[tuple[float, str]] = deque()
 
     def retry_after(self, address: str, now: float) -> int:
-        """Seconds until this address may try again; 0 if it may now."""
+        """Seconds until this address may try again; 0 if it may now.
+
+        Past the overall limit, an address with no wrong codes may still try
+        once, so other people's wrong codes can't lock out someone with a
+        right one."""
         self._prune(now)
-        address = bucket(address)
+        mine = self._by_address.get(bucket(address))
+        if not mine:
+            return 0
         waits = []
-        mine = self._by_address.get(address)
-        if mine and len(mine) >= self.per_address:
+        if len(mine) >= self.per_address:
             waits.append(mine[0] + self.window - now)
         if len(self._all) >= self.overall:
-            waits.append(self._all[0] + self.window - now)
+            waits.append(self._all[0][0] + self.window - now)
         return max(1, int(max(waits)) + 1) if waits else 0
 
     def record_failure(self, address: str, now: float) -> None:
         address = bucket(address)
         self._by_address.setdefault(address, deque()).append(now)
-        self._all.append(now)
+        self._all.append((now, address))
 
     def _prune(self, now: float) -> None:
         cutoff = now - self.window
-        while self._all and self._all[0] <= cutoff:
-            self._all.popleft()
-        for address in list(self._by_address):
+        while self._all and self._all[0][0] <= cutoff:
+            _, address = self._all.popleft()
             times = self._by_address[address]
-            while times and times[0] <= cutoff:
-                times.popleft()
+            times.popleft()
             if not times:
                 del self._by_address[address]

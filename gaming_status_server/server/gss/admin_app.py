@@ -25,6 +25,8 @@ from aiohttp import web
 from . import __version__
 from .codes import format_code
 from .config import Settings
+from .jsonutil import load_json
+from .ratelimit import FailureLimiter
 from .relay import Relay
 from .store import Device, Friend, FriendInvite, Invite, Store
 
@@ -118,6 +120,8 @@ def create_admin_app(
     link: "HomeAssistantLink | None" = None,
     friends: "Friends | None" = None,
 ) -> web.Application:
+    wrong_passwords = FailureLimiter()
+
     @web.middleware
     async def guard(request: web.Request, handler):
         peer = (request.remote or "").removeprefix("::ffff:")
@@ -127,8 +131,18 @@ def create_admin_app(
             request.headers.get("Host"), settings.admin_allowed_hosts
         ):
             raise web.HTTPForbidden(text="This address is not allowed. Add its name to ADMIN_ALLOWED_HOSTS.\n")
-        if settings.admin_password and not _password_ok(request.headers.get("Authorization", ""), settings.admin_password):
-            raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Gaming Status Server"'})
+        if settings.admin_password:
+            now = clock()
+            wait = wrong_passwords.retry_after(peer, now)
+            if wait:
+                # Even the right password, or guessing could simply go on.
+                raise web.HTTPTooManyRequests(
+                    text="Too many wrong passwords. Try again later.\n", headers={"Retry-After": str(wait)})
+            supplied = request.headers.get("Authorization", "")
+            if not _password_ok(supplied, settings.admin_password):
+                if supplied:  # a browser's first request has none
+                    wrong_passwords.record_failure(peer, now)
+                raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Gaming Status Server"'})
         if request.method == "POST" and request.content_type != "application/json":
             # A plain cross-site form post can't send JSON.
             raise web.HTTPUnsupportedMediaType(text="Expected JSON")
@@ -228,7 +242,7 @@ def create_admin_app(
 
     async def read_json(request: web.Request) -> dict:
         try:
-            body = await request.json()
+            body = await request.json(loads=load_json)
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid JSON") from None
         return body if isinstance(body, dict) else {}

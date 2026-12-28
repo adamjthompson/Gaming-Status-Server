@@ -32,6 +32,7 @@ from aiohttp import web
 from . import PROTOCOL_VERSION
 from . import page_proxy
 from .friends import FRIEND_PROTOCOL
+from .jsonutil import load_json
 from .ratelimit import FailureLimiter, PendingLimiter, busy_response
 from .relay import Relay
 from .store import PairingError, Store, device_profile
@@ -132,7 +133,7 @@ async def _read_json(request: web.Request) -> object:
     """The request's JSON body, None if it isn't JSON. Raises
     asyncio.TimeoutError if it doesn't arrive in time."""
     try:
-        return await asyncio.wait_for(request.json(), BODY_TIMEOUT)
+        return await asyncio.wait_for(request.json(loads=load_json), BODY_TIMEOUT)
     except ValueError:
         return None
 

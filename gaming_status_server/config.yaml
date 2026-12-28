@@ -24,6 +24,13 @@ ports_description:
   8765/tcp: Remote devices (point your tunnel here)
 services:
   - mqtt:need
+# Home Assistant restarts the app if this stops answering, once Watchdog is on.
+watchdog: http://[HOST]:[PORT:8765]/healthz
+# Makes the database complete before it's copied, without stopping the app.
+backup_pre: python -m gss.checkpoint
+# Copies of artwork Gaming Status sends again whenever the Server starts.
+backup_exclude:
+  - shared_art/*
 options:
   proxy_header: cloudflare
   public_page: false

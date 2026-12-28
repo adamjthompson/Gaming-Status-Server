@@ -8,6 +8,21 @@ services:
     build:
       context: ./gaming_status_server
     restart: unless-stopped
+    # The Server needs no special rights: only to write to ./data, whoever
+    # owns that folder.
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    # Shown as "healthy" by docker ps.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     ports:
       # Where remote devices connect. Point your tunnel here (with the
       # cloudflared service below, its address is
@@ -61,5 +76,9 @@ services:
     profiles: ["tunnel"]
     restart: unless-stopped
     command: tunnel --no-autoupdate run
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       TUNNEL_TOKEN: ""

@@ -156,7 +156,7 @@ async def test_only_the_page_query_is_passed_on(client, ha):
         headers={"Cookie": "session=visitor", "X-Forwarded-For": "6.6.6.6", "Authorization": "Bearer x"},
     )
     request = ha.requests[-1]
-    assert dict(request.query) == {"key": KEY, "v": "3"}
+    assert dict(request.query) == {"key": KEY}
     for header in ("Cookie", "X-Forwarded-For", "Authorization"):
         assert header not in request.headers
 
@@ -179,10 +179,13 @@ async def test_data_is_kept_30_seconds(client, ha, page_clock):
     assert len(ha.hits) == 2
 
 
-async def test_a_wrong_key_is_never_kept(client, ha):
+async def test_a_wrong_key_is_kept_only_10_seconds(client, ha, page_clock):
     for _ in range(2):
         resp = await client.get("/api/gaming_status/public.json?key=wrong")
         assert resp.status == 404
+    assert len(ha.hits) == 1
+    page_clock.now += 11
+    await client.get("/api/gaming_status/public.json?key=wrong")
     assert len(ha.hits) == 2
     # And a wrong key never gets the right key's copy.
     assert (await client.get(f"/api/gaming_status/public.json?key={KEY}")).status == 200

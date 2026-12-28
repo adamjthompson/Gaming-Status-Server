@@ -8,6 +8,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Collection
 
 from .codes import hash_secret, new_device_token, new_friend_key, new_invite_code, normalize_code
 from .topics import sanitize_profile
@@ -108,6 +109,9 @@ _ADDED_COLUMNS = (
     ("devices", "clear_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("friend_topics", "digest", "TEXT"),
     ("friend_topics", "size", "INTEGER NOT NULL DEFAULT 0"),
+    # The images a friend's sensor uses, by hash, separated by spaces. NULL:
+    # stored before this was recorded, so not known.
+    ("friend_topics", "art", "TEXT"),
     # 1: an invite from before 0.9.0, made without this choice, asks first.
     ("invites", "needs_approval", "INTEGER NOT NULL DEFAULT 1"),
 )
@@ -747,18 +751,19 @@ class Store:
         return self._db.execute("DELETE FROM friends WHERE id = ?", (friend_id,)).rowcount > 0
 
     def record_friend_topic(self, friend_id: str, topic: str, present: bool,
-                            digest: str | None = None, size: int = 0) -> None:
+                            digest: str | None = None, size: int = 0,
+                            art: Collection[str] = ()) -> None:
         """Note a topic published (or cleared) for a friend's player, so
         removing the friend can clear everything that's left. digest names
         what a sensor holds, so a reconnect doesn't send it again; size
-        counts toward the friend's storage limit."""
+        counts toward the friend's storage limit; art is the images it uses."""
         old = self._friend_topic_size(friend_id, topic)
         if friend_id in self._friend_totals:
             self._friend_totals[friend_id] += (size if present else 0) - (old or 0)
         if present:
             self._db.execute(
-                "INSERT OR REPLACE INTO friend_topics (friend_id, topic, digest, size) VALUES (?, ?, ?, ?)",
-                (friend_id, topic, digest, size),
+                "INSERT OR REPLACE INTO friend_topics (friend_id, topic, digest, size, art) VALUES (?, ?, ?, ?, ?)",
+                (friend_id, topic, digest, size, " ".join(sorted(art))),
             )
         else:
             self._db.execute("DELETE FROM friend_topics WHERE friend_id = ? AND topic = ?", (friend_id, topic))
@@ -770,13 +775,27 @@ class Store:
         ]
 
     def friend_digests(self, friend_id: str) -> dict[str, str]:
-        """The digest of each sensor held for a friend, by topic."""
+        """The digest of each sensor held for a friend, by topic, leaving out
+        any whose images aren't known."""
         return {
             r["topic"]: r["digest"]
             for r in self._db.execute(
-                "SELECT topic, digest FROM friend_topics WHERE friend_id = ? AND digest IS NOT NULL", (friend_id,)
+                "SELECT topic, digest FROM friend_topics WHERE friend_id = ? AND digest IS NOT NULL "
+                "AND art IS NOT NULL", (friend_id,)
             )
         }
+
+    def friend_art_used(self, friend_id: str) -> set[str] | None:
+        """Every image a friend's sensors use, by hash. None if any sensor's
+        images aren't known. (Only sensors have a digest.)"""
+        used: set[str] = set()
+        for row in self._db.execute(
+            "SELECT art FROM friend_topics WHERE friend_id = ? AND digest IS NOT NULL", (friend_id,)
+        ):
+            if row["art"] is None:
+                return None
+            used.update(row["art"].split())
+        return used
 
     def _friend_topic_size(self, friend_id: str, topic: str) -> int | None:
         row = self._db.execute(
