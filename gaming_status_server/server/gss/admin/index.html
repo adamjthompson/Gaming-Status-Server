@@ -174,7 +174,7 @@
         Without a device name, an Agent that would take over an existing sensor always waits for your approval.
         <span id="player-hint" hidden>Choose a player, and once the Agent is approved, Gaming Status adds its sensor to
         that player, or adds the new player with it.</span></p>
-      <div id="invite-result" hidden>
+      <div id="invite-result" tabindex="-1" hidden>
         <div class="invite">
           <div>
             <p class="muted" style="margin:0">Invite code</p>
@@ -229,7 +229,7 @@
               <input type="number" id="friend-invite-hours" min="1" max="168" step="1" value="24" required></label>
             <button class="primary" type="submit">Create invite</button>
           </form>
-          <div id="friend-invite-result" hidden>
+          <div id="friend-invite-result" tabindex="-1" hidden>
             <p class="muted" style="margin:12px 0 0">Send this link to your friend. They paste it under
               <strong>Accept an Invite</strong> on their Server.</p>
             <div class="link" id="friend-invite-link"></div>
@@ -598,7 +598,7 @@ function render() {
     let invited = i.profile ? `${i.label} (only sensor.gsa_${i.profile})` : i.label;
     if (i.player) invited += i.new_player ? ` · new player ${i.player}` : ` · for ${i.player}`;
     return invited;
-  }, (i) => `api/invites/${i.id}/delete`, (i) => {
+  }, 'api/invites', (i) => showAgain('api/invites', i, showInvite, 'invite-result'), (i) => {
     const box = el('input');
     box.type = 'checkbox';
     box.id = `approval-${i.id}`;
@@ -819,8 +819,48 @@ function renderMqttAgents() {
   }
 }
 
-// The invite just created, shown with its code. Its checkbox goes away once the
-// invite is used, expired, or canceled, as it can't be changed then.
+// An invite with its code: one just created, or shown again.
+const INVITE_NOTE = 'Until the Server restarts, you can see it again under Open Invites. ' +
+  'Anyone with the link can use it until it expires, so send it only to that person.';
+
+function showInvite(result) {
+  const invite = result.invite;
+  shownInvite = invite.id;
+  document.getElementById('invite-code').textContent = result.code;
+  document.getElementById('invite-link-row').hidden = !result.link;
+  document.getElementById('invite-link').textContent = result.link || '';
+  // The QR code is an SVG the Server generated from its own invite link.
+  document.getElementById('invite-qr').innerHTML = result.qr_svg || '';
+  document.getElementById('invite-expiry').textContent =
+    `For ${invite.label}` +
+    (invite.profile ? `, only for the Agent that reports as sensor.gsa_${invite.profile}` : '') +
+    (invite.player ? (invite.new_player ? `, as new player ${invite.player}` : `, for player ${invite.player}`) : '') +
+    `. Works once, until ${when(invite.expires_at)}. ${INVITE_NOTE}`;
+  document.getElementById('invite-result').hidden = false;
+}
+
+function showFriendInvite(result) {
+  document.getElementById('friend-invite-link').textContent = result.link;
+  document.getElementById('friend-invite-expiry').textContent =
+    `For ${result.invite.label}. Works once, until ${when(result.invite.expires_at)}. ${INVITE_NOTE}`;
+  document.getElementById('friend-invite-result').hidden = false;
+}
+
+// Brings back an open invite's code, link, and QR code. Once the Server has
+// restarted, it can only replace the code.
+async function showAgain(path, invite, show, resultId) {
+  if (!invite.has_code && !confirm(`Make a new code for ${invite.label}?\n\nThe Server restarted since this invite ` +
+      'was created, so it no longer has the code. If you already sent the invite, its old code and link stop working. ' +
+      'Its expiration and other settings stay the same.')) return;
+  show(await api(`${path}/${invite.id}/${invite.has_code ? 'code' : 'new-code'}`, {}));
+  await refresh();
+  const result = document.getElementById(resultId);
+  result.scrollIntoView({behavior: 'smooth', block: 'center'});
+  result.focus({preventScroll: true});
+}
+
+// The invite shown with its code. Its checkbox goes away once the invite is
+// used, expired, or canceled, as it can't be changed then.
 let shownInvite = null;
 function renderShownInvite() {
   const invite = state.invites.find((i) => i.id === shownInvite);
@@ -847,8 +887,8 @@ async function setApproval(id, box) {
 document.getElementById('invite-approval').addEventListener('change', (event) => setApproval(shownInvite, event.target));
 
 // An "Open Invites" table: who each invite is for, when it expires, an extra
-// cell for Agent invites, and Cancel.
-function renderInvites(id, invites, describe, cancelPath, extraCell) {
+// cell for Agent invites, Show (or New Code), and Cancel.
+function renderInvites(id, invites, describe, path, show, extraCell) {
   const table = document.getElementById(id);
   const tbody = table.querySelector('tbody');
   tbody.replaceChildren();
@@ -860,7 +900,10 @@ function renderInvites(id, invites, describe, cancelPath, extraCell) {
     tr.append(el('td', when(i.expires_at), 'muted'));
     if (extraCell) tr.append(extraCell(i));
     const actions = el('td', null, 'actions');
-    actions.append(button('Cancel', async () => { state = await api(cancelPath(i), {}); render(); }, 'danger'));
+    const again = button(i.has_code ? 'Show' : 'New Code', () => show(i));
+    again.setAttribute('aria-label', `${again.textContent}: ${i.label}`);
+    actions.append(again);
+    actions.append(button('Cancel', async () => { state = await api(`${path}/${i.id}/delete`, {}); render(); }, 'danger'));
     tr.append(actions);
     tbody.append(tr);
   }
@@ -878,7 +921,8 @@ function renderFriends() {
   section.hidden = !Array.isArray(state.friends);
   if (section.hidden) return;
   renderInvites('friend-invites', state.friend_invites || [], (i) => `${i.label}: waiting for them to connect`,
-                (i) => `api/friends/invites/${i.id}/delete`);
+                'api/friends/invites',
+                (i) => showAgain('api/friends/invites', i, showFriendInvite, 'friend-invite-result'));
   const friends = state.friends;
   const list = document.getElementById('friends');
   list.replaceChildren();
@@ -1036,11 +1080,7 @@ document.getElementById('friend-invite-form').addEventListener('submit', async (
   submit.disabled = true;
   try {
     const result = await api('api/friends/invites', {label: input.value, hours: hours.valueAsNumber});
-    document.getElementById('friend-invite-link').textContent = result.link;
-    document.getElementById('friend-invite-expiry').textContent =
-      `For ${result.invite.label}. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
-      'Anyone with the link can use it until then, so send it only to that person.';
-    document.getElementById('friend-invite-result').hidden = false;
+    showFriendInvite(result);
     input.value = '';
     hours.value = hours.defaultValue;
     await refresh();
@@ -1108,19 +1148,7 @@ document.getElementById('invite-form').addEventListener('submit', async (event) 
     const result = await api('api/invites', {label: input.value, device_name: deviceName.value,
                                              player, new_player: isNew,
                                              hours: hours.valueAsNumber});
-    shownInvite = result.invite.id;
-    document.getElementById('invite-code').textContent = result.code;
-    document.getElementById('invite-link-row').hidden = !result.link;
-    document.getElementById('invite-link').textContent = result.link || '';
-    // The QR code is an SVG the Server generated from its own invite link.
-    document.getElementById('invite-qr').innerHTML = result.qr_svg || '';
-    document.getElementById('invite-expiry').textContent =
-      `For ${result.invite.label}` +
-      (result.invite.profile ? `, only for the Agent that reports as sensor.gsa_${result.invite.profile}` : '') +
-      (result.invite.player ? (result.invite.new_player ? `, as new player ${result.invite.player}` : `, for player ${result.invite.player}`) : '') +
-      `. Works once, until ${when(result.invite.expires_at)}. It's shown only now. ` +
-      'Anyone with the link can use it until then, so send it only to that person.';
-    document.getElementById('invite-result').hidden = false;
+    showInvite(result);
     input.value = '';
     deviceName.value = '';
     updateDeviceNameNote();

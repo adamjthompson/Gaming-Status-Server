@@ -271,6 +271,9 @@ class Store:
         # Each friend's stored bytes, kept up to date as topics are recorded,
         # so checking a message against the limit doesn't sum every topic.
         self._friend_totals: dict[str, int] = {}
+        # Open invites' codes: invite id -> code. They're only ever in memory,
+        # so neither the database nor a backup of it has a code that works.
+        self._open_codes: dict[str, str] = {}
         # Each device's stored (retained) messages: topic -> size, loaded the
         # first time it's needed, so checking a message against the device's
         # limit doesn't count and sum its rows.
@@ -285,7 +288,7 @@ class Store:
     def create_invite(self, label: str, hours: int, now: float, profile: str = "",
                       player: str = "", new_player: bool = False,
                       needs_approval: bool = False) -> tuple[Invite, str]:
-        """A new single-use invite and its code (returned only this once).
+        """A new single-use invite and its code (see open_code()).
 
         With a profile, only a device reporting as that profile can use it.
         With a player, the device's sensor is offered to that Gaming Status
@@ -306,6 +309,7 @@ class Store:
                     (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at,
                      invite.profile, invite.player, int(invite.new_player), int(invite.needs_approval)),
                 )
+                self._open_codes[invite.id] = code
                 return invite, code
             except sqlite3.IntegrityError:
                 continue  # the same code twice: astronomically rare, just draw again
@@ -326,7 +330,43 @@ class Store:
             (int(needs_approval), invite_id, now),
         ).rowcount > 0
 
+    def open_code(self, invite_id: str, now: float) -> str | None:
+        """An open invite's code, for showing it to the owner again.
+
+        None once the invite is used, canceled, or expired, or if the code was
+        made before the Server last started: only its hash is ever saved.
+        """
+        code = self._open_codes.get(invite_id)
+        if code is None:
+            return None
+        for table in ("invites", "friend_invites"):
+            if self._db.execute(
+                f"SELECT 1 FROM {table} WHERE id = ? AND used_at IS NULL AND expires_at > ?", (invite_id, now)
+            ).fetchone():
+                return code
+        del self._open_codes[invite_id]
+        return None
+
+    def replace_code(self, invite_id: str, now: float, *, friend: bool = False) -> str | None:
+        """A new code for an open invite, which otherwise stays as it is. The
+        old code stops working. None if the invite is no longer open."""
+        table = "friend_invites" if friend else "invites"
+        while True:
+            code = new_invite_code()
+            try:
+                changed = self._db.execute(
+                    f"UPDATE {table} SET code_hash = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+                    (hash_secret(code), invite_id, now),
+                ).rowcount
+            except sqlite3.IntegrityError:
+                continue
+            if not changed:
+                return None
+            self._open_codes[invite_id] = code
+            return code
+
     def delete_invite(self, invite_id: str) -> bool:
+        self._open_codes.pop(invite_id, None)
         return self._db.execute("DELETE FROM invites WHERE id = ? AND used_at IS NULL", (invite_id,)).rowcount > 0
 
     def check_invite(self, code_text: object, device_info: dict, now: float) -> Invite:
@@ -412,6 +452,7 @@ class Store:
             )
             self._db.execute("UPDATE invites SET used_at = ?, device_id = ? WHERE id = ?", (now, device.id, row["id"]))
             self._db.execute("COMMIT")
+            self._open_codes.pop(row["id"], None)
             return device, token
         except BaseException:
             self._db.execute("ROLLBACK")
@@ -512,6 +553,8 @@ class Store:
         """Remove device and friend invites used or expired more than
         INVITE_KEEP_SECONDS ago. Nothing reads them once they're done."""
         cutoff = now - INVITE_KEEP_SECONDS
+        for invite_id in list(self._open_codes):
+            self.open_code(invite_id, now)  # drops the code of an expired one
         removed = 0
         for table in ("invites", "friend_invites"):
             removed += self._db.execute(
@@ -589,6 +632,7 @@ class Store:
                     "INSERT INTO friend_invites (id, code_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
                     (invite.id, hash_secret(code), invite.label, invite.created_at, invite.expires_at),
                 )
+                self._open_codes[invite.id] = code
                 return invite, code
             except sqlite3.IntegrityError:
                 continue
@@ -602,6 +646,7 @@ class Store:
         return [FriendInvite(**dict(r)) for r in rows]
 
     def delete_friend_invite(self, invite_id: str) -> bool:
+        self._open_codes.pop(invite_id, None)
         return self._db.execute(
             "DELETE FROM friend_invites WHERE id = ? AND used_at IS NULL", (invite_id,)
         ).rowcount > 0
@@ -626,6 +671,7 @@ class Store:
                 "UPDATE friend_invites SET used_at = ?, friend_id = ? WHERE id = ?", (now, friend_id, row["id"])
             )
             self._db.execute("COMMIT")
+            self._open_codes.pop(row["id"], None)
         except BaseException:
             self._db.execute("ROLLBACK")
             raise
