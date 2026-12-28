@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 Open invites can be shown again, plus security, reliability, and performance fixes from a review of the Server. There's nothing to change in your settings, and Agents and friends' Servers don't need an update.
 
