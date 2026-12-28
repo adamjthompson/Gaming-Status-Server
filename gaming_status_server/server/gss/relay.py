@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import json
 import logging
 import secrets
 import time
@@ -21,6 +20,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 
 from . import PROTOCOL_VERSION, __version__
 from .broker import Broker, BrokerSession, Will
+from .jsonutil import load_json
 from .store import Device, Store
 from .ratelimit import PendingLimiter, busy_response
 from .throttle import BYTE_BURST, BYTES_PER_SECOND, MESSAGE_BURST, MESSAGES_PER_SECOND, Throttle
@@ -32,6 +32,8 @@ _LOG = logging.getLogger(__name__)
 # about 100 s; a device that misses a ping is treated as gone.
 HEARTBEAT = 30
 HELLO_TIMEOUT = 10
+# How long shutdown waits for devices' connections to close.
+SHUTDOWN_TIMEOUT = 3
 MAX_MESSAGE = 1024 * 1024
 # The hello: a token, the protocol, and a will of at most a state message
 # (64 KiB, sent as base64 or text). Larger is refused before it's parsed, so
@@ -227,7 +229,7 @@ class Relay:
                 if wait > 0:
                     await self._sleep(wait)
                 try:
-                    msg = json.loads(raw.data)
+                    msg = load_json(raw.data)
                     if not isinstance(msg, dict):
                         raise ProtocolError("bad_request", "Each message must be a JSON object.")
                     if msg.get("type") == "bye":
@@ -275,7 +277,7 @@ class Relay:
         if len(raw.data) > MAX_HELLO:
             raise ProtocolError("bad_request", "The hello is too large.")
         try:
-            msg = json.loads(raw.data)
+            msg = load_json(raw.data)
         except ValueError:
             raise ProtocolError("bad_request", "That message isn't valid JSON.") from None
         if not isinstance(msg, dict) or msg.get("type") != "hello":
@@ -369,8 +371,15 @@ class Relay:
         await self.disconnect(device_id, "paused", CLOSE_PAUSED)
 
     async def shutdown(self) -> None:
-        for device_id in list(self._sessions):
-            await self.disconnect(device_id, "shutdown", WSCloseCode.GOING_AWAY)
+        """Close every device's connection at once, waiting at most
+        SHUTDOWN_TIMEOUT seconds: Home Assistant stops the app by force soon
+        after, and one device that doesn't answer mustn't use that up."""
+        closing = [
+            asyncio.ensure_future(self.disconnect(device_id, "shutdown", WSCloseCode.GOING_AWAY))
+            for device_id in list(self._sessions)
+        ]
+        if closing:
+            await asyncio.wait(closing, timeout=SHUTDOWN_TIMEOUT)
 
     @staticmethod
     async def _fail(ws: web.WebSocketResponse, code: str, message: str, close_code: int) -> None:

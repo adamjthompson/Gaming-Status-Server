@@ -149,5 +149,10 @@ def test_limiter_per_address_and_overall():
     assert limiter.retry_after("b", 1) == 0
     limiter.record_failure("b", 1)
     limiter.record_failure("c", 1)
-    assert limiter.retry_after("d", 2) > 0      # overall limit reached
+    # Overall limit reached: those with wrong codes wait, and anyone else
+    # still gets one try.
+    assert limiter.retry_after("b", 2) > 0
+    assert limiter.retry_after("d", 2) == 0
+    limiter.record_failure("d", 2)
+    assert limiter.retry_after("d", 3) > 0
     assert limiter.retry_after("a", 101) == 0   # the window has passed

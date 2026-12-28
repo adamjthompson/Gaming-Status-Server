@@ -26,6 +26,9 @@ from .store import Store
 
 # How often revoked devices past their 30 days are removed.
 CLEANUP_INTERVAL = 60 * 60
+# How long stopping waits for requests still being answered. Devices and
+# friends are disconnected first (relay.py, friends.py).
+STOP_TIMEOUT = 3
 
 _LOG = logging.getLogger("gss")
 
@@ -85,9 +88,9 @@ async def run() -> None:
     public = web.AppRunner(create_public_app(
         store, relay, proxy_header=settings.proxy_header,
         page=page, on_paired=link.changed, friends=friends,
-    ))
+    ), shutdown_timeout=STOP_TIMEOUT)
     admin = web.AppRunner(create_admin_app(settings, store, relay, page=page, link=link, friends=friends),
-                          access_log=None)
+                          access_log=None, shutdown_timeout=STOP_TIMEOUT)
     await public.setup()
     await admin.setup()
     await web.TCPSite(public, port=settings.public_port).start()

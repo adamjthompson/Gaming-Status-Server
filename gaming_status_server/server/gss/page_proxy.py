@@ -25,13 +25,19 @@ change with each version), other artwork (10 minutes), avatars and
 gamerpics (30 s), and the page itself (10 s). Each visitor still gets the
 page with a security nonce of their own.
 
-Images have their own, higher limit: a library card can show hundreds of
-covers, and Home Assistant doesn't limit /local/ itself.
+Images have their own, higher limits and their own space for copies: a
+library card can show hundreds of covers, and Home Assistant doesn't limit
+/local/ itself.
+
+"Not found" is kept too, for 10 seconds. Requests with a key that has never
+worked, or for a file that has never been found, may use only part of the
+shared limit, so they can't keep out visitors with the right link.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import logging
 import re
 import secrets
@@ -62,8 +68,12 @@ _ENTITY_RE = re.compile(r"^image\.[a-z0-9_]{1,128}$")
 IMAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
 # The query parameters the page uses: the private-link key, a file's
-# version, and a gamerpic's token. Anything else a visitor adds is dropped.
+# version, and a gamerpic's token. Anything else a visitor adds is dropped,
+# as is one where the page doesn't use it.
 _QUERY_KEYS = ("key", "v", "token")
+_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
+# Artwork's version is when its file changed.
+_ART_VERSION_RE = re.compile(r"[0-9]{1,20}\Z")
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
 _PASS_HEADERS = (
     "Content-Type",
@@ -78,7 +88,11 @@ _PASS_HEADERS = (
 MAX_BODY = 8 * 1024 * 1024
 CACHE_MAX_BYTES = 32 * 1024 * 1024
 CACHE_MAX_ENTRIES = 500
+# "Not found" answers, which are tiny and easy to cause many of.
+MISSING_MAX_BYTES = 1024 * 1024
+MISSING_MAX_ENTRIES = 200
 TIMEOUT_SECONDS = 15
+MISSING_CACHE = 10
 PAGE_CACHE = 10
 SHORT_CACHE = 30
 ARTWORK_CACHE = 10 * 60
@@ -94,6 +108,14 @@ VISITOR_MAX_IMAGES = 1200
 # them together stay under it: random ?key= values can't use it all up.
 VISITOR_MAX_MISSES = 30
 UPSTREAM_MAX_MISSES = 90
+# The part of that for requests that have never worked: a wrong key, or a
+# file that isn't there.
+UNPROVEN_MAX_MISSES = 45
+# Images aren't part of Home Assistant's limit, but reading them still takes
+# work, so made-up versions of them are limited for all visitors together.
+IMAGE_MAX_MISSES = 3000
+# How many keys and addresses that have worked are remembered.
+MAX_PROVEN = 1000
 # How often the web UI may check whether the page opens without a key.
 PROBE_INTERVAL = 60
 _NONCE_RE = re.compile(r"'nonce-([A-Za-z0-9_-]{16,})'")
@@ -112,6 +134,26 @@ def cache_seconds(path: str, query: dict[str, str]) -> int:
     if path == PAGE_PATH:
         return PAGE_CACHE
     return 0
+
+
+def used_query(path: str, query: dict[str, str]) -> dict[str, str]:
+    """The query parameters the page uses at this address."""
+    if path.startswith(LOCAL_FOLDERS):
+        return {"v": query["v"]} if _ART_VERSION_RE.match(query.get("v", "")) else {}
+    if path.startswith(IMAGE_PROXY_PREFIX):
+        return {k: query[k] for k in ("token",) if k in query}
+    used = {k: query[k] for k in ("key",) if k in query}
+    if path not in (PAGE_PATH, JSON_PATH) and _VERSION_RE.match(query.get("v", "")):
+        used["v"] = query["v"]
+    return used
+
+
+def compressible(content_type: str) -> bool:
+    """Whether compressing helps: text does, and photos are compressed
+    already."""
+    kind = content_type.split(";", 1)[0].strip().lower()
+    return kind.startswith("text/") or kind in (
+        "application/json", "application/javascript", "application/manifest+json", "image/svg+xml")
 
 
 def fresh_nonce(headers: dict[str, str], body: bytes) -> tuple[dict[str, str], bytes]:
@@ -145,6 +187,8 @@ class _Entry:
     headers: dict[str, str]
     body: bytes
     expires: float
+    # The body compressed, once a visitor has needed it.
+    gzipped: bytes | None = None
 
 
 @dataclass
@@ -182,6 +226,41 @@ class VisitorLimiter:
         return count + 1 <= self.limit
 
 
+class _Copies:
+    """Kept answers, dropping the least recently used past a limit."""
+
+    def __init__(self, max_bytes: int, max_entries: int):
+        self.max_bytes = max_bytes
+        self.max_entries = max_entries
+        self._entries: OrderedDict[str, _Entry] = OrderedDict()
+        self._bytes = 0
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def get(self, key: str, now: float) -> _Entry | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        if entry.expires <= now:
+            self.drop(key)
+            return None
+        self._entries.move_to_end(key)
+        return entry
+
+    def drop(self, key: str) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._bytes -= len(entry.body)
+
+    def keep(self, key: str, entry: _Entry) -> None:
+        self.drop(key)
+        self._entries[key] = entry
+        self._bytes += len(entry.body)
+        while self._entries and (self._bytes > self.max_bytes or len(self._entries) > self.max_entries):
+            self.drop(next(iter(self._entries)))
+
+
 class PageProxy:
     def __init__(
         self,
@@ -197,8 +276,15 @@ class PageProxy:
         self.image_limiter = VisitorLimiter(limit=VISITOR_MAX_IMAGES)
         self.miss_limiter = VisitorLimiter(limit=VISITOR_MAX_MISSES)
         self.upstream_limiter = VisitorLimiter(limit=UPSTREAM_MAX_MISSES)
-        self._cache: OrderedDict[str, _Entry] = OrderedDict()
-        self._cache_bytes = 0
+        self.unproven_limiter = VisitorLimiter(limit=UNPROVEN_MAX_MISSES)
+        self.image_miss_limiter = VisitorLimiter(limit=IMAGE_MAX_MISSES)
+        # Images apart from the page's own files, so many covers can't push
+        # those out.
+        self._pages = _Copies(CACHE_MAX_BYTES, CACHE_MAX_ENTRIES)
+        self._images = _Copies(CACHE_MAX_BYTES, CACHE_MAX_ENTRIES)
+        self._missing = _Copies(MISSING_MAX_BYTES, MISSING_MAX_ENTRIES)
+        # Private-link keys, and files opened without one, that have worked.
+        self._proven: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._inflight: dict[str, asyncio.Future] = {}
         self._session: aiohttp.ClientSession | None = None
         # Whether Gaming Status's page opens without a private-link key, for
@@ -222,31 +308,46 @@ class PageProxy:
             )
         return self._session
 
-    # -- cache ---------------------------------------------------------------
+    # -- what has worked before ----------------------------------------------
 
-    def _cached(self, key: str) -> _Entry | None:
-        entry = self._cache.get(key)
-        if entry is None:
+    @staticmethod
+    def _proof(path: str, query: dict[str, str]) -> tuple[str, str] | None:
+        """What a request relies on to work: its key, or without one, its
+        file. None for the page's fixed addresses without a key, which can't
+        be made up."""
+        if query.get("key"):
+            return ("key", query["key"])
+        if path in (PAGE_PATH, JSON_PATH, ICON_PATH) and not query.get("v"):
             return None
-        if entry.expires <= self.clock():
-            self._drop(key)
-            return None
-        self._cache.move_to_end(key)
-        return entry
+        return ("file", path)
 
-    def _drop(self, key: str) -> None:
-        entry = self._cache.pop(key, None)
-        if entry is not None:
-            self._cache_bytes -= len(entry.body)
+    def _learn(self, path: str, query: dict[str, str], status: int) -> None:
+        proof = self._proof(path, query)
+        if proof is None:
+            return
+        # Only the data says whether a key is right; other files may open
+        # without one.
+        if proof[0] == "key" and path != JSON_PATH:
+            return
+        if status == 200:
+            self._proven[proof] = None
+            self._proven.move_to_end(proof)
+            if len(self._proven) > MAX_PROVEN:
+                self._proven.popitem(last=False)
+        elif status == 404:
+            self._proven.pop(proof, None)
 
-    def _keep(self, key: str, entry: _Entry) -> None:
-        self._drop(key)
-        self._cache[key] = entry
-        self._cache_bytes += len(entry.body)
-        while self._cache and (
-            self._cache_bytes > CACHE_MAX_BYTES or len(self._cache) > CACHE_MAX_ENTRIES
-        ):
-            self._drop(next(iter(self._cache)))
+    def _allow_miss(self, path: str, query: dict[str, str], visitor: str | None, image: bool) -> bool:
+        """Whether a request may go on to Home Assistant."""
+        now = self.clock()
+        if image:
+            return self.image_miss_limiter.allow("home-assistant", now)
+        if visitor is not None and not self.miss_limiter.allow(visitor, now):
+            return False
+        proof = self._proof(path, query)
+        if proof is not None and proof not in self._proven and not self.unproven_limiter.allow("home-assistant", now):
+            return False
+        return self.upstream_limiter.allow("home-assistant", now)
 
     # -- requests ------------------------------------------------------------
 
@@ -255,30 +356,33 @@ class PageProxy:
         """Home Assistant's answer for one of the page's addresses. Raises
         _Busy if it isn't cached and the page's share of Home Assistant's
         request limit (or this visitor's part of it) is used up."""
+        query = used_query(path, query)
         qs = urlencode([(k, query[k]) for k in _QUERY_KEYS if k in query])
         key = f"{path}?{qs}"
         keep = cache_seconds(path, query)
+        copies = self._images if image else self._pages
         if keep:
-            hit = self._cached(key)
+            now = self.clock()
+            hit = copies.get(key, now) or self._missing.get(key, now)
             if hit is not None:
                 return hit
             # Visitors arriving together share one request to Home Assistant.
             pending = self._inflight.get(key)
             if pending is not None:
                 return await asyncio.shield(pending)
-        if not image:
-            now = self.clock()
-            if visitor is not None and not self.miss_limiter.allow(visitor, now):
-                raise _Busy()
-            if not self.upstream_limiter.allow("home-assistant", now):
-                raise _Busy()
+        if not self._allow_miss(path, query, visitor, image):
+            raise _Busy()
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         if keep:
             self._inflight[key] = future
         try:
             entry = await self._fetch(path, qs, keep)
+            self._learn(path, query, entry.status)
             if keep and entry.status == 200:
-                self._keep(key, entry)
+                copies.keep(key, entry)
+            elif keep and entry.status == 404:
+                entry.expires = self.clock() + MISSING_CACHE
+                self._missing.keep(key, entry)
             future.set_result(entry)
             return entry
         except BaseException as err:
@@ -407,10 +511,21 @@ def add_routes(
             headers["X-Content-Type-Options"] = "nosniff"
         elif path == PAGE_PATH:
             headers, body = fresh_nonce(headers, body)
+        if len(body) <= 1024 or not compressible(headers.get("Content-Type", "")):
+            return web.Response(status=entry.status, body=body, headers=headers)
+        if body is entry.body and "gzip" in request.headers.get("Accept-Encoding", "").lower():
+            # The same for everyone, so it's compressed once and kept with
+            # the answer. (The page itself has a nonce for each visitor.)
+            if entry.gzipped is None:
+                entry.gzipped = await asyncio.to_thread(gzip.compress, body, 6)
+            headers["Content-Encoding"] = "gzip"
+            vary = headers.get("Vary")
+            if "accept-encoding" not in (vary or "").lower():
+                headers["Vary"] = f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
+            return web.Response(status=entry.status, body=entry.gzipped, headers=headers)
         response = web.Response(status=entry.status, body=body, headers=headers)
-        if len(body) > 1024:
-            # Follows the visitor's Accept-Encoding.
-            response.enable_compression()
+        # Follows the visitor's Accept-Encoding.
+        response.enable_compression()
         return response
 
     def segment(prefix: str):

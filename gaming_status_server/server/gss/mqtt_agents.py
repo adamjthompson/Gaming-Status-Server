@@ -22,11 +22,12 @@ and sends them again whenever the link subscribes.
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterable
+
+from .jsonutil import load_json
 
 # MQTT has no prefix wildcards, so these also bring other integrations'
 # messages, which are dropped by topic before anything is parsed.
@@ -74,7 +75,7 @@ def _json_object(payload: bytes, limit: int) -> dict | None:
     if len(payload) > limit:
         return None
     try:
-        data = json.loads(payload.decode("utf-8"))
+        data = load_json(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     return data if isinstance(data, dict) else None

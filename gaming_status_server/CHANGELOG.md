@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Security, reliability, and performance fixes from a review of the Server. There's nothing to change in your settings, and Agents and friends' Servers don't need an update.
+
+- **One damaged message can't interrupt the link to Home Assistant.** The Server now skips a message it can't read. Before, certain malformed messages made it disconnect and reconnect.
+- **The public page stays available when someone tries made-up links.** Requests with a wrong key can use only part of the page's request limit, so visitors with the right link still get in. "Not found" answers are kept for 10 seconds.
+- **The public page is lighter on your Home Assistant computer.** Images aren't compressed a second time, the cards' script is compressed once instead of for every visitor, and a large game library no longer pushes the script out of the Server's copies.
+- **Friends' images are checked more strictly.** Addresses written in unusual ways, such as with hidden characters, can no longer get past the list of allowed image services.
+- **Unused images from friends are cleared** from your MQTT broker the next time that friend connects. The first connection after this update receives your friends' sensors again, so the Server learns which images they use.
+- **Other people's wrong invite codes can't lock you out.** When there are too many wrong codes overall, an address that hasn't entered one can still try.
+- **Update notes from an Agent can't contain links** in any form, including `www.` addresses.
+- **Backups are smaller and safer.** The Server prepares its database just before Home Assistant copies it, without stopping, and leaves out artwork copies that Gaming Status sends again anyway.
+- **Watchdog:** turn on **Watchdog** on the app's **Info** tab to have Home Assistant restart the Server if it stops answering.
+- **The Server stops faster** when several devices are connected.
+- **Docker Compose:** wrong web UI passwords are now limited to 10 in 15 minutes. The example file adds a health check and removes system rights the Server doesn't need. To get those, copy the new `cap_drop`, `cap_add`, `security_opt`, and `healthcheck` lines into your file.
+
 ## 0.9.2
 
 - **See when an update is waiting for a game to end.** If you select **Install update** while a game is running on that computer, the ⓘ next to its status now says "The update installs when the current game ends." This needs Gaming Status Agent 2026.12.10 or later (Windows 1.7.5).

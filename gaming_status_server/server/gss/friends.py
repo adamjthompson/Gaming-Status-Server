@@ -59,6 +59,7 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from .codes import FRIEND_KEY_PREFIX, format_code, normalize_code
+from .jsonutil import load_json
 from .ratelimit import PendingLimiter, busy_response
 from .store import MAX_LABEL, Friend, Store
 from .throttle import Throttle
@@ -277,9 +278,20 @@ def image_allowed(url: str) -> bool:
     except ValueError:
         return False
     host = (parts.hostname or "").lower().rstrip(".")
-    if parts.scheme != "https" or not host or parts.username or parts.password:
+    if parts.scheme != "https" or not _HOST_RE.match(host) or parts.username or parts.password:
         return False
     return any(host == h or host.endswith("." + h) for h in IMAGE_HOSTS)
+
+
+_HOST_RE = re.compile(r"[a-z0-9.-]+\Z")
+# Browsers skip these at the start of an address, and remove tabs and line
+# breaks anywhere in one.
+_LEADING_IGNORED = "".join(map(chr, range(0x21)))
+
+
+def _as_browser_reads(text: str) -> str:
+    """text as a browser would read it as an address."""
+    return re.sub(r"[\t\r\n]", "", text).lstrip(_LEADING_IGNORED).replace("\\", "/")
 
 
 def _looks_like_address(text: str) -> bool:
@@ -301,6 +313,11 @@ def clean_value(value: Any, depth: int = 0) -> Any:
         return value
     if isinstance(value, str):
         if len(value) > MAX_STRING:
+            return _DROP
+        plain = _as_browser_reads(value)
+        if plain != value and _looks_like_address(plain):
+            # An address written so it doesn't look like one here (a line
+            # break inside "https:", "\\\\host", ...). Nothing real does this.
             return _DROP
         if _looks_like_address(value):
             if value.startswith(LOCAL_ART):
@@ -487,6 +504,8 @@ class Friends:
         self._http_factory = http
         self._http: aiohttp.ClientSession | None = None
         self._links: dict[str, _Link] = {}
+        # Kept across reconnects, so reconnecting doesn't reset a friend's limit.
+        self._throttles: dict[str, Throttle] = {}
         self._dialers: dict[str, asyncio.Task] = {}
         # Gaming Status's shared sensors: player -> object_id -> data, and
         # which player and sensor each topic holds.
@@ -607,7 +626,7 @@ class Friends:
             _LOG.warning("Not sharing %s: it's larger than %d KiB", topic, MAX_SENSOR_BYTES // 1024)
             return
         try:
-            data = json.loads(payload)
+            data = load_json(payload)
         except ValueError:
             return
         if not isinstance(data, dict):
@@ -755,7 +774,7 @@ class Friends:
             await ws.prepare(request)
             try:
                 raw = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
-                hello = (json.loads(raw.data) if raw.type == WSMsgType.TEXT and len(raw.data) <= MAX_HELLO
+                hello = (load_json(raw.data) if raw.type == WSMsgType.TEXT and len(raw.data) <= MAX_HELLO
                          else None)
             except (asyncio.TimeoutError, ValueError):
                 hello = None
@@ -812,7 +831,7 @@ class Friends:
                 ) as ws:
                     await ws.send_json({"type": "hello", "protocol": FRIEND_PROTOCOL, "version": __version__})
                     raw = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
-                    reply = json.loads(raw.data) if raw.type == WSMsgType.TEXT else {}
+                    reply = load_json(raw.data) if raw.type == WSMsgType.TEXT else {}
                     if isinstance(reply, dict) and reply.get("type") == "welcome":
                         attempt = 0
                         await self._run(friend_id, ws, reply)
@@ -859,9 +878,11 @@ class Friends:
         _LOG.info("Connected to friend %s", friend.label if friend else friend_id)
         writer = asyncio.create_task(link.writer())
         if friend is not None:
+            self._prune_art(friend)
             self._send_settings(link, friend)
         self.on_change()
-        throttle = Throttle(self._monotonic(), MESSAGES_PER_SECOND, MESSAGE_BURST, BYTES_PER_SECOND, BYTE_BURST)
+        throttle = self._throttles.setdefault(friend_id, Throttle(
+            self._monotonic(), MESSAGES_PER_SECOND, MESSAGE_BURST, BYTES_PER_SECOND, BYTE_BURST))
         last_seen = now
         try:
             async for raw in ws:
@@ -873,7 +894,7 @@ class Friends:
                 if wait > 0:
                     await self._sleep(wait)
                 try:
-                    msg = json.loads(raw.data)
+                    msg = load_json(raw.data)
                 except ValueError:
                     continue
                 if isinstance(msg, dict):
@@ -896,6 +917,8 @@ class Friends:
         prefix = f"{FRIENDS_PREFIX}{friend.ref}/"
         have = {
             topic[len(prefix):]: digest
+            # Not one whose images aren't known (from an older version): the
+            # friend sends it again, once, which records them.
             for topic, digest in self._store.friend_digests(friend.id).items()
             if topic.startswith(prefix)
         }
@@ -947,8 +970,9 @@ class Friends:
             declared = msg.get("digest")
             digest = declared if isinstance(declared, str) and _HASH_RE.match(declared) else sensor_digest(data)
             self._queue(topic, body)
-            self._store.record_friend_topic(friend_id, topic, True, digest, len(body))
-            for digest in art_hashes(data):
+            images = art_hashes(data)
+            self._store.record_friend_topic(friend_id, topic, True, digest, len(body), images)
+            for digest in images:
                 link.expected_art.pop(digest, None)
                 link.expected_art[digest] = None
             while len(link.expected_art) > MAX_EXPECTED_ART:
@@ -1027,6 +1051,22 @@ class Friends:
                 stale.append(topic)
         self._clear(friend_id, stale)
 
+    def _prune_art(self, friend: Friend) -> None:
+        """Clear a friend's images that none of their players' sensors use.
+
+        Only as a connection starts: within one, the friend doesn't send an
+        image twice, so one cleared too early (artwork that changes back)
+        would stay missing."""
+        used = self._store.friend_art_used(friend.id)
+        if used is None:
+            return  # some sensor's images aren't known yet
+        prefix = f"{FRIEND_ART_PREFIX}{friend.ref}/"
+        unused = [topic for topic in self._store.friend_topics(friend.id)
+                  if topic.startswith(prefix) and topic[len(prefix):] not in used]
+        if unused:
+            _LOG.debug("Clearing %d unused image(s) from %s", len(unused), friend.label)
+            self._clear(friend.id, unused)
+
     def _ended(self, friend_id: str) -> None:
         """The friend removed this side: stop, and clear what was received."""
         self._store.friend_reported(friend_id, ended="removed")
@@ -1045,10 +1085,12 @@ class Friends:
             async with self._session().post(
                 base + PAIR_PATH, json={"code": format_code(code), "version": __version__},
                 timeout=aiohttp.ClientTimeout(total=CONNECT_TIMEOUT),
+                # The code is for that Server only, not wherever it points.
+                allow_redirects=False,
             ) as resp:
                 body = await _read_limited(resp, MAX_REPLY)
                 status = resp.status
-            data = json.loads(body) if body is not None else {"message": None}
+            data = load_json(body) if body is not None else {"message": None}
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as err:
             raise FriendError(f"Couldn't reach your friend's Server at {base}: {err or type(err).__name__}.") from None
         if not isinstance(data, dict):
@@ -1070,9 +1112,9 @@ class Friends:
         try:
             async with self._session().post(
                 friend.remote_url + LEAVE_PATH, json={"key": key},
-                timeout=aiohttp.ClientTimeout(total=5),
+                timeout=aiohttp.ClientTimeout(total=5), allow_redirects=False,
             ) as resp:
-                await resp.read()
+                await _read_limited(resp, MAX_REPLY)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
             _LOG.info("Couldn't tell %s's Server; it shows you as not connected", friend.label)
 
@@ -1139,4 +1181,5 @@ class Friends:
         for topic in self._store.friend_topics(friend_id):
             self._queue(topic, b"")
         self._store.delete_friend(friend_id)
+        self._throttles.pop(friend_id, None)
         self.on_change()

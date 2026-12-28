@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import __version__
 from .broker import Broker, BrokerSession, Will
+from .jsonutil import load_json
 from .store import Store
 
 if TYPE_CHECKING:
@@ -107,7 +108,7 @@ def parse_diagnostics(payload: bytes) -> tuple[str, dict] | None:
     if len(payload) > MAX_DIAGNOSTICS:
         return None
     try:
-        data = json.loads(payload.decode("utf-8"))
+        data = load_json(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("id"), str):
@@ -123,7 +124,7 @@ def parse_players(payload: bytes) -> list[str] | None:
     """The player names in a gaming_status/players message, or None if it
     isn't one (empty, or not the expected shape)."""
     try:
-        data = json.loads(payload.decode("utf-8"))
+        data = load_json(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     names = data.get("players") if isinstance(data, dict) else None
@@ -203,7 +204,7 @@ class HomeAssistantLink:
         """Approve the devices a gaming_status_server/approve message names,
         if they're still waiting. Returns how many were approved."""
         try:
-            data = json.loads(payload.decode("utf-8"))
+            data = load_json(payload.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return 0
         ids = data.get("ids") if isinstance(data, dict) else None
@@ -278,24 +279,36 @@ class HomeAssistantLink:
 
     async def _read(self, session: BrokerSession) -> None:
         async for topic, payload, retain in session.messages():
-            if topic.startswith("homeassistant/"):
-                if self.agents is not None:
-                    self.agents.message(topic, payload, retain)
-            elif topic.startswith("gaming_status_agent/"):
-                self._agent_message(topic, payload, retain)
-            elif topic == PLAYERS_TOPIC:
-                players = parse_players(payload)
-                if players is not None:
-                    self.players = players
-            elif self._friends is not None and topic.startswith("gaming_status/share/"):
-                self._friends.local_message(topic, payload)
-            elif self._friends is not None and topic.startswith("gaming_status/share_art/"):
-                self._friends.local_art(topic, payload)
-            elif topic == APPROVE_TOPIC and payload:
-                self.approve(payload)
+            try:
+                approve = self._message(topic, payload, retain)
+            except Exception:  # noqa: BLE001 - one bad message mustn't end the link
+                _LOG.warning("Home Assistant link: skipped a message on %s that couldn't be read", topic,
+                             exc_info=_LOG.isEnabledFor(logging.DEBUG))
+                approve = topic == APPROVE_TOPIC and bool(payload)
+            if approve:
                 # Handled: remove the request, so it isn't applied again.
                 await session.publish(APPROVE_TOPIC, b"", 1, True)
                 self.changed()
+
+    def _message(self, topic: str, payload: bytes, retain: bool) -> bool:
+        """Handle one message. True if it was a request to approve devices."""
+        if topic.startswith("homeassistant/"):
+            if self.agents is not None:
+                self.agents.message(topic, payload, retain)
+        elif topic.startswith("gaming_status_agent/"):
+            self._agent_message(topic, payload, retain)
+        elif topic == PLAYERS_TOPIC:
+            players = parse_players(payload)
+            if players is not None:
+                self.players = players
+        elif self._friends is not None and topic.startswith("gaming_status/share/"):
+            self._friends.local_message(topic, payload)
+        elif self._friends is not None and topic.startswith("gaming_status/share_art/"):
+            self._friends.local_art(topic, payload)
+        elif topic == APPROVE_TOPIC and payload:
+            self.approve(payload)
+            return True
+        return False
 
     def _agent_message(self, topic: str, payload: bytes, retain: bool) -> None:
         profile = topic.split("/", 2)[1]
