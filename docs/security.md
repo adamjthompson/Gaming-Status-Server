@@ -1,0 +1,16 @@
+# Security
+
+- Only port 8765 should be reachable from the internet, and only through your tunnel. It accepts pairing requests, paired devices, and friends' Servers, and answers `/healthz`. With **Public page** on, it also serves the public page. Nothing else is reachable on it. Don't forward it on your router.
+- The web UI is only reachable through Home Assistant, which handles login.
+- With **Public page** on, only the public page's own addresses are passed on to Home Assistant, and only for reading. Images opened directly can't run scripts.
+- Each device may only report its own sensor and update entity, using exactly the topics and template Gaming Status Agent uses. It can't add other entities, change other devices' sensors, or reach any other part of Home Assistant.
+- Codes and device keys are stored only as hashes. Wrong codes are rate limited, so guessing one isn't practical. Device codes, friend codes, and friend leave requests each have their own limit, so filling one doesn't lock out the others.
+- **An invite link works like a password until it's used.** Send it only to the person it's for, not to a group chat. If a link may have been seen by others, cancel it under **Open Invites** and create a new one. If you can't be sure who'll see a link, set a short **Expiration** when you create it, or select **Requires approval** before you send it.
+- A device can't take over a sensor Home Assistant already has unless the invite named it, or you approve it.
+- Devices can't add links or pictures to what Home Assistant shows, and each device has limits on message size, sending speed, and how much it stores on your broker.
+- Friends' Servers can only send the players you've added from them, within size and speed limits. Links in what they send are kept only for known game image services and Gaming Status's own artwork; anything else is removed. Images they send are accepted only if one of those players uses them, and only as PNG, JPEG, GIF, or WebP files of at most 512 KiB that match what the player's sensor says. A child's gaming activity you share is visible to that friend's household.
+- Connections that haven't identified themselves yet are limited, per address and overall, and dropped after 10 seconds, so idle connections can't tie the Server up. A home's IPv6 addresses count as one address. Pairing, devices, and friends each have their own slots.
+- A friend's Server must show its key before its connection may send more than a few KB, so someone who isn't your friend can't make the Server use up memory.
+- Visitors to the public page can only cause so many requests to Home Assistant, each on their own and all together, so one visitor can't use up Home Assistant's limit for everyone.
+- **Your MQTT broker is trusted.** Anything that can log in to it can already create and change Home Assistant entities directly. It can also act for the Server and Gaming Status, for example approving waiting devices or taking a sensor off a player. Give broker accounts only to apps you trust, and don't make the broker reachable from the internet.
+- To report a security problem, see [SECURITY.md](https://github.com/adamjthompson/Gaming-Status-Server/blob/main/SECURITY.md). Please don't open a public issue for it.
