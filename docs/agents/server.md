@@ -32,6 +32,14 @@ The web UI's **Agents** section has two lists, named for how each Agent reports 
 
 ![A new invite, with its code, link, QR code, and Requires approval checkbox](../images/invite-created.png)
 
+### Showing an Invite Again
+
+An invite that hasn't been used yet is listed under **Open Invites**. Select **Show** to see its code, link, and QR code again.
+
+After the Server restarts, the button is **New Code** instead, because codes are kept only in memory. It gives the invite a new code, link, and QR code, and keeps its other settings and its expiration. The old code and link stop working, so send the new one. Friend invites work the same way.
+
+![Open Invites, with an invite that can be shown again](../images/open-invites.png)
+
 ## Approval Alerts
 
 The Server adds a **Devices waiting for approval** sensor to Home Assistant, under a **Gaming Status Server** device. Its state is how many devices are waiting, and its `devices` attribute lists their names, so you can use it in automations, for example to send a notification to your phone. Gaming Status 2026.12.11 or later also lists waiting devices in **Settings → Repairs** until you've approved or revoked them. From Gaming Status 2026.12.11, the issue links to this app's web UI, and selecting **Submit** in it approves all the devices it lists.

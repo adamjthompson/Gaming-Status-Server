@@ -18,4 +18,4 @@
 
 5. **Assign the sensor.** When the device first connects, its sensor (`sensor.gsa_<device name>`) appears in Home Assistant. Select it for the right player in Gaming Status, just as for an Agent at home.
 
-Each invite works once, and only until it expires (after 24 hours unless you change it). An invite's code and link are shown only when it's created, so create a new one if it gets lost. Invites that haven't been used yet are listed under **Open Invites** in the same section, where you can cancel them or, for an Agent, change **Requires approval**.
+Each invite works once, and only until it expires (after 24 hours unless you change it). Invites that haven't been used yet are listed under **Open Invites** in the same section. There, you can select **Show** to see an invite's code, link, and QR code again, cancel it, or, for an Agent, change **Requires approval**. After the Server restarts, **Show** becomes **New Code**, which replaces the invite's code and link, because codes are never saved.
