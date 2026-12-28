@@ -2,7 +2,7 @@
 
 | Problem | What to check |
 |---|---|
-| "That invite code isn't valid" | Codes work once and expire. Create a new invite. |
+| "That invite code isn't valid" | Codes work once and expire, and **New Code** replaces the one before it. Under **Open Invites**, select **Show** to check the current code, or create a new invite. |
 | "Too many wrong codes" | Wait 15 minutes, then try again with the right code. |
 | "…already reports as…" | Another device uses that name. Revoke it in the web UI, or give the new device a different name in the Agent. |
 | A device can't connect | Open `https://<your public URL>/healthz` from outside your network (on a phone with Wi-Fi off). It should show `{"ok": true}`. If it doesn't, check the tunnel. |

@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 _STATIC = Path(__file__).parent / "admin"
 _PROFILE = re.compile(r"[a-z0-9_]{1,100}")
 
+_NO_PUBLIC_URL = "Set the Server's public URL first: your friend's Server connects to it."
 # How long an invite works, in hours.
 DEFAULT_INVITE_HOURS = 24
 MAX_INVITE_HOURS = 168
@@ -185,7 +186,22 @@ def create_admin_app(
         return {"id": invite.id, "label": invite.label, "created_at": invite.created_at,
                 "expires_at": invite.expires_at, "profile": invite.profile,
                 "player": invite.player, "new_player": invite.new_player,
-                "needs_approval": invite.needs_approval}
+                "needs_approval": invite.needs_approval,
+                "has_code": store.open_code(invite.id, clock()) is not None}
+
+    # The two answers with an invite's code in them. They're sent only when
+    # the owner creates an invite or asks to see one, never with the status.
+
+    def invite_answer(invite: Invite, code: str) -> web.Response:
+        shown = format_code(code)
+        link = f"{settings.public_url}/pair/{shown}" if settings.public_url else None
+        qr_svg = segno.make(link, error="m").svg_inline(scale=5, dark="#111", light="#fff") if link else None
+        return web.json_response({"invite": invite_json(invite), "code": shown, "link": link, "qr_svg": qr_svg})
+
+    def friend_invite_answer(invite: FriendInvite, code: str) -> web.Response:
+        shown = format_code(code)
+        return web.json_response({"invite": friend_invite_json(invite), "code": shown,
+                                  "link": f"{settings.public_url}/friend/{shown}"})
 
     def friend_json(f: Friend, self_links: dict[str, str]) -> dict:
         return {
@@ -216,7 +232,8 @@ def create_admin_app(
         return [friend_json(f, self_links) for f in store.friends()]
 
     def friend_invite_json(i: FriendInvite) -> dict:
-        return {"id": i.id, "label": i.label, "created_at": i.created_at, "expires_at": i.expires_at}
+        return {"id": i.id, "label": i.label, "created_at": i.created_at, "expires_at": i.expires_at,
+                "has_code": store.open_code(i.id, clock()) is not None}
 
     def status() -> dict:
         devices = store.devices()
@@ -269,15 +286,31 @@ def create_admin_app(
                                            str(body.get("device_name") or ""),
                                            str(body.get("player") or ""), body.get("new_player") is True,
                                            needs_approval=body.get("needs_approval") is True)
-        shown = format_code(code)
-        link = f"{settings.public_url}/pair/{shown}" if settings.public_url else None
-        qr_svg = segno.make(link, error="m").svg_inline(scale=5, dark="#111", light="#fff") if link else None
-        return web.json_response({
-            "invite": invite_json(invite),
-            "code": shown,
-            "link": link,
-            "qr_svg": qr_svg,
-        })
+        return invite_answer(invite, code)
+
+    async def show_code(request: web.Request) -> web.Response:
+        """Shows an open invite's code again, or gives the invite a new one."""
+        invite_id = request.match_info["id"]
+        new = request.match_info["action"] == "new-code"
+        friend = request.path.startswith("/api/friends/")
+        if friend and not settings.public_url:
+            return web.json_response({"error": _NO_PUBLIC_URL}, status=400)
+        now = clock()
+        code = store.replace_code(invite_id, now, friend=friend) if new else store.open_code(invite_id, now)
+        if friend:
+            friend_invite = next((i for i in store.active_friend_invites(now) if i.id == invite_id), None)
+            if friend_invite and code:
+                return friend_invite_answer(friend_invite, code)
+            still_open = friend_invite is not None
+        else:
+            invite = next((i for i in store.active_invites(now) if i.id == invite_id), None)
+            if invite and code:
+                return invite_answer(invite, code)
+            still_open = invite is not None
+        return web.json_response(
+            {"error": "The Server restarted since this invite was created, so it no longer has the code. "
+                      "Select New Code to replace it." if still_open
+             else "This invite has already been used or has expired."}, status=409)
 
     async def set_invite_approval(request: web.Request) -> web.Response:
         needs_approval = (await read_json(request)).get("needs_approval")
@@ -326,17 +359,12 @@ def create_admin_app(
     async def create_friend_invite(request: web.Request) -> web.Response:
         body = await read_json(request)
         if not settings.public_url:
-            return web.json_response(
-                {"error": "Set the Server's public URL first: your friend's Server connects to it."}, status=400)
+            return web.json_response({"error": _NO_PUBLIC_URL}, status=400)
         hours = _invite_hours(body)
         if hours is None:
             return web.json_response({"error": _BAD_HOURS}, status=400)
         invite, code = store.create_friend_invite(str(body.get("label") or ""), hours, clock())
-        return web.json_response({
-            "invite": friend_invite_json(invite),
-            "code": format_code(code),
-            "link": f"{settings.public_url}/friend/{format_code(code)}",
-        })
+        return friend_invite_answer(invite, code)
 
     async def delete_friend_invite(request: web.Request) -> web.Response:
         store.delete_friend_invite(request.match_info["id"])
@@ -442,11 +470,13 @@ def create_admin_app(
     if friends is not None:
         app.router.add_post("/api/friends/invites", create_friend_invite)
         app.router.add_post("/api/friends/invites/{id}/delete", delete_friend_invite)
+        app.router.add_post("/api/friends/invites/{id}/{action:code|new-code}", show_code)
         app.router.add_post("/api/friends/connect", connect_friend)
         app.router.add_post("/api/friends/{id}/{action}", friend_action)
     app.router.add_post("/api/invites", create_invite)
     app.router.add_post("/api/invites/{id}/approval", set_invite_approval)
     app.router.add_post("/api/invites/{id}/delete", delete_invite)
+    app.router.add_post("/api/invites/{id}/{action:code|new-code}", show_code)
     app.router.add_post("/api/devices/{id}/{action}", device_action)
     app.router.add_post("/api/agents/{profile}/{action}", agent_action)
     return app

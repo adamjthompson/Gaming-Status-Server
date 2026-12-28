@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-Security, reliability, and performance fixes from a review of the Server. There's nothing to change in your settings, and Agents and friends' Servers don't need an update.
+Open invites can be shown again, plus security, reliability, and performance fixes from a review of the Server. There's nothing to change in your settings, and Agents and friends' Servers don't need an update.
 
+- **See an open invite's code and link again.** Select **Show** next to an invite under **Open Invites** to see its code, link, and QR code, for Agents and friends. Codes are still never saved to disk, so after the Server restarts the button is **New Code**, which replaces the invite's code and link and keeps its other settings.
 - **One damaged message can't interrupt the link to Home Assistant.** The Server now skips a message it can't read. Before, certain malformed messages made it disconnect and reconnect.
 - **The public page stays available when someone tries made-up links.** Requests with a wrong key can use only part of the page's request limit, so visitors with the right link still get in. "Not found" answers are kept for 10 seconds.
 - **The public page is lighter on your Home Assistant computer.** Images aren't compressed a second time, the cards' script is compressed once instead of for every visitor, and a large game library no longer pushes the script out of the Server's copies.

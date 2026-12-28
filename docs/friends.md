@@ -8,7 +8,7 @@ This needs Gaming Status 2026.12.11 or later on both sides, sharing the Server's
 
 Only one of you needs a public URL: the one who sends the invite.
 
-1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name, change the **Expiration (hours)** if you need to, and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section.
+1. Under **Friends → Add a Friend → Invite a Friend**, enter your friend's name, change the **Expiration (hours)** if you need to, and select **Create invite**. Send them the link. It works once, and only until it expires. Until it's used, it's listed under **Open Invites** in the Friends section, where you can [show the link again](agents/server.md#showing-an-invite-again).
 2. Your friend pastes it under **Accept an Invite** in their Server's web UI, with your name, and selects **Connect**.
 
 ![Add a Friend, with Invite a Friend and Accept an Invite](images/add-friend.png)
