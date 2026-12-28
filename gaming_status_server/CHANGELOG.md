@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+
+Gaming Status Server is now 1.0. Updating works the same as before, and nothing you've set up stops working.
 
 Open invites can be shown again, plus security, reliability, and performance fixes from a review of the Server. There's nothing to change in your settings, and Agents and friends' Servers don't need an update.
 
