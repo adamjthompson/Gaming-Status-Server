@@ -4,3 +4,15 @@ __pycache__/
 .pytest_cache/
 .venv/
 .DS_Store
+
+# Built documentation
+/site/
+
+# Built documentation
+/site/
+
+# Built documentation
+/site/
+
+# Built documentation
+/site/

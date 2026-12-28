@@ -1,0 +1,72 @@
+site_name: Gaming Status Server
+site_description: Lets Gaming Status Agent report from anywhere, and shares players with friends
+site_url: https://adamjthompson.github.io/Gaming-Status-Server/
+repo_url: https://github.com/adamjthompson/Gaming-Status-Server
+repo_name: adamjthompson/Gaming-Status-Server
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  logo: assets/logo.png
+  favicon: assets/logo.png
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+# Broken links and #anchors are warnings, which --strict (CI and deploy)
+# turns into build failures.
+validation:
+  links:
+    anchors: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - How It Works: how-it-works.md
+      - Setup: setup.md
+      - Options: options.md
+      - Docker: docker.md
+  - Agents:
+      - Server: agents/server.md
+      - MQTT Broker: agents/mqtt-broker.md
+      - Updates & Diagnostics: agents/updates-diagnostics.md
+  - Public Page: public-page.md
+  - Friends: friends.md
+  - Security: security.md
+  - Troubleshooting: troubleshooting.md
+  - Development:
+      - For Maintainers: development/maintainers.md
+      - Protocol: https://github.com/adamjthompson/Gaming-Status-Server/blob/main/PROTOCOL.md
+  - Other Projects: https://adamjthompson.github.io/Gaming-Status/getting-started/how-it-fits-together/
