@@ -226,3 +226,12 @@ async def test_pair_page_escapes_and_reveals_nothing(client):
 async def test_admin_not_on_public_listener(client):
     assert (await client.get("/api/status")).status == 404
     assert (await client.post("/api/invites", json={})).status == 404
+
+
+async def test_connecting_ends_reporting_over_mqtt(client, store, clock):
+    token = (await pair(client, store, clock))["token"]
+    [device] = store.devices()
+    store.set_over_mqtt(device.id, True)
+    ws, _ = await connect(client, token)
+    assert store.get_device(device.id).over_mqtt is False
+    await ws.close()

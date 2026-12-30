@@ -132,12 +132,16 @@ async def test_install_refusals(client, link, broker, setup, message):
     assert not [t for t, _, _ in broker.published if t.endswith("/install")]
 
 
-async def test_install_for_a_paired_device_needs_it_connected(client, link, store, clock):
+async def test_install_for_a_paired_device_needs_it_running(client, link, store, clock, broker):
     _, code = store.create_invite("Bob", 24, clock())
     store.redeem(code, {"name": "Bob", "profile": "bob"}, False, clock())
-    add_agent(link.agents)  # Running on the broker, but not connected to the Server
+    add_agent(link.agents, status="Stopped")
     resp = await client.post("/api/agents/bob/install", json={})
     assert resp.status == 400 and "isn't online" in (await resp.json())["error"]
+    # Running on the broker, though not connected to the Server: it moved to MQTT.
+    add_agent(link.agents)
+    assert (await client.post("/api/agents/bob/install", json={})).status == 200
+    assert ("homeassistant/update/gsa_bob/install", b"install", False) in broker.published
     status = await (await client.get("/api/status")).json()
     assert status["devices"][0]["update"]["update_available"] is True
 

@@ -160,8 +160,6 @@ def create_admin_app(
         online = relay.online(device.id)
         # Its sensor and update entity, as seen on the broker.
         record = agents.get(device.profile) if agents else None
-        # Paired, but reporting straight to the broker for now.
-        mqtt = record if not device.revoked and not online else None
         return {
             "id": device.id,
             "label": device.label,
@@ -177,10 +175,19 @@ def create_admin_app(
             "revoked_at": device.revoked_at,
             "player": device.player,
             "online": online,
-            "reporting_over_mqtt": mqtt is not None and mqtt.status() == "online",
+            # Paired, but reporting straight to the broker for now.
+            "reporting_over_mqtt": agents is not None and agents.over_mqtt(device, online),
             # From its update entity on the broker; None until seen.
             "update": record.update_json() if record else None,
         }
+
+    def mqtt_agents_json(devices: list[Device]) -> list[dict]:
+        """The Agents on the broker, with the paired devices that report
+        there for now."""
+        paired = {d.profile for d in devices if not d.revoked}
+        through_server = {d.profile for d in devices
+                          if not d.revoked and not agents.over_mqtt(d, relay.online(d.id))}
+        return [{**a, "paired": a["profile"] in paired} for a in agents.as_json(through_server)]
 
     def invite_json(invite: Invite) -> dict:
         return {"id": invite.id, "label": invite.label, "created_at": invite.created_at,
@@ -249,8 +256,8 @@ def create_admin_app(
             "players": link.players if link else None,
             "devices": [device_json(d) for d in devices],
             # Agents reporting to the broker directly; None without the
-            # Home Assistant link. The Server's own devices aren't repeated.
-            "mqtt_agents": agents.as_json(d.profile for d in devices if not d.revoked) if agents else None,
+            # Home Assistant link.
+            "mqtt_agents": mqtt_agents_json(devices) if agents else None,
             "broker_connected": link.connected if link else None,
             "invites": [invite_json(i) for i in store.active_invites(clock())],
             "friends": friends_json() if friends else None,
@@ -411,13 +418,14 @@ def create_admin_app(
         return web.json_response(status())
 
     def agent_online(profile: str) -> tuple[bool, bool]:
-        """(paired, online) for a profile: a paired device's connection, or
-        an Agent on MQTT's Agent Status."""
+        """(paired, online) for a profile: connected to the Server, or
+        running on MQTT, as its Agent Status says."""
+        record = agents.get(profile) if agents else None
+        on_mqtt = record is not None and record.status() == "online"
         for device in store.devices():
             if device.profile == profile and not device.revoked:
-                return True, relay.online(device.id)
-        record = agents.get(profile) if agents else None
-        return False, record is not None and record.status() == "online"
+                return True, relay.online(device.id) or on_mqtt
+        return False, on_mqtt
 
     def refuse(message: str, status: int = 400) -> web.Response:
         return web.json_response({"error": message}, status=status)
@@ -442,7 +450,7 @@ def create_admin_app(
                 await link.install(profile)
             elif action == "remove":
                 if paired:
-                    return refuse("This Agent reports through the Server. Revoke it instead.")
+                    return refuse("This Agent is paired with the Server. Revoke it instead.")
                 if record is None:
                     raise web.HTTPNotFound()
                 if online:

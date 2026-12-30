@@ -26,6 +26,8 @@ from .store import Store
 
 # How often revoked devices past their 30 days are removed.
 CLEANUP_INTERVAL = 60 * 60
+# How often the Server notes which paired devices report over MQTT instead.
+OVER_MQTT_INTERVAL = 60
 # How long stopping waits for requests still being answered. Devices and
 # friends are disconnected first (relay.py, friends.py).
 STOP_TIMEOUT = 3
@@ -83,8 +85,9 @@ async def run() -> None:
     page = PageProxy(settings.home_assistant_url) if settings.home_assistant_url else None
     # Its own connection slots, separate from devices'.
     friends = Friends(store, art_folder=settings.data_dir / "shared_art")
+    agents = MqttAgents()
     link = HomeAssistantLink(relay_broker, store, app_slug=settings.app_slug, friends=friends,
-                             agents=MqttAgents())
+                             agents=agents)
     public = web.AppRunner(create_public_app(
         store, relay, proxy_header=settings.proxy_header,
         page=page, on_paired=link.changed, friends=friends,
@@ -115,7 +118,13 @@ async def run() -> None:
                 _LOG.debug("Removed %d invite(s) used or expired more than 30 days ago", removed)
             await asyncio.sleep(CLEANUP_INTERVAL)
 
+    async def note_over_mqtt() -> None:
+        while True:
+            await asyncio.sleep(OVER_MQTT_INTERVAL)
+            agents.remember(store, relay)
+
     cleanup = asyncio.create_task(clean_up())
+    over_mqtt = asyncio.create_task(note_over_mqtt())
     link.start()
     friends.start()
 
@@ -127,6 +136,7 @@ async def run() -> None:
 
     _LOG.info("Stopping")
     cleanup.cancel()
+    over_mqtt.cancel()
     await friends.close()
     await link.close()
     # Devices are shown Offline until they reconnect and report again.

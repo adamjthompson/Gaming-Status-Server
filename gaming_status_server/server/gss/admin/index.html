@@ -58,6 +58,7 @@
   .muted { color: var(--muted); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
   .online { color: var(--ok); } .waiting { color: var(--warn); } .revoked { color: var(--bad); } .offline { color: var(--muted); }
+  .pill.mqtt { color: var(--accent); }
   .pill.paused, .pill.unknown { color: var(--muted); border-style: dashed; }
   #diagnostics-report { max-height: 60vh; overflow: auto; white-space: pre; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
                         background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 12px 0 0; }
@@ -266,7 +267,7 @@
 <dialog id="revoke-dialog">
   <form method="dialog">
     <h2 id="revoke-title"></h2>
-    <p style="margin:0">It stops reporting right away and needs a new invite to reconnect. To stop it for now and bring it back later, use Pause instead.</p>
+    <p style="margin:0" id="revoke-text"></p>
     <label><input type="checkbox" id="revoke-remove" checked><span>Also remove <code id="revoke-sensor"></code> from Home Assistant, with its Ubisoft data<br>
       <span class="muted hint">Leave this off if that computer now reports to Home Assistant over MQTT.</span></span></label>
     <div class="buttons">
@@ -382,9 +383,13 @@ function renderPlayers(players) {
 function askRevoke(d) {
   const dialog = document.getElementById('revoke-dialog');
   document.getElementById('revoke-title').textContent = `Revoke "${d.label}"?`;
+  document.getElementById('revoke-text').textContent = d.reporting_over_mqtt
+    ? 'It keeps reporting straight to your MQTT broker. To use this Server again, it needs a new invite.'
+    : 'It stops reporting right away and needs a new invite to reconnect. To stop it for now and bring it back later, use Pause instead.';
   document.getElementById('revoke-sensor').textContent = `sensor.gsa_${d.profile}`;
-  // A device that took over a sensor may have moved back to MQTT since.
-  document.getElementById('revoke-remove').checked = !d.takes_over;
+  // Not for a device that uses it over MQTT now, or that took over a sensor
+  // and may have moved back since.
+  document.getElementById('revoke-remove').checked = !d.takes_over && !d.reporting_over_mqtt;
   return new Promise((resolve) => {
     dialog.addEventListener('close', () => {
       resolve(dialog.returnValue === 'revoke' ? document.getElementById('revoke-remove').checked : null);
@@ -512,7 +517,10 @@ function render() {
     const tr = el('tr');
     tr.append(el('td', d.label));
     const status = d.revoked ? ['Revoked', 'revoked'] : !d.approved ? ['Waiting for approval', 'waiting']
-      : d.paused ? ['Paused', 'paused'] : d.online ? ['Online', 'online'] : ['Offline', 'offline'];
+      : d.paused ? ['Paused', 'paused'] : d.online ? ['Online', 'online']
+      : d.reporting_over_mqtt ? ['Using MQTT', 'mqtt'] : ['Offline', 'offline'];
+    // Its update shows once, in the MQTT Broker list.
+    const update = d.reporting_over_mqtt ? null : d.update;
     const statusCell = el('td');
     const pill = el('span', status[0], `pill ${status[1]}`);
     statusCell.append(pill);
@@ -528,8 +536,11 @@ function render() {
           'warning'));
       }
     }
-    notes.push(...updateNotes(d.update, d.online));
-    if (d.reporting_over_mqtt) notes.push('Reporting straight to your MQTT broker instead of this Server.');
+    notes.push(...updateNotes(update, d.online));
+    if (d.reporting_over_mqtt) {
+      notes.push('Reports straight to your MQTT broker, so it\'s listed under MQTT Broker below. It\'s still paired: to report ' +
+        'through this Server again, choose the Server in the Agent\'s connection settings. No new invite is needed.');
+    }
     if (d.revoked && d.revoked_at) {
       notes.push(`Leaves this list on ${new Date((d.revoked_at + REVOKED_KEEP_DAYS * 86400) * 1000).toLocaleDateString()}`);
     }
@@ -540,7 +551,7 @@ function render() {
       info.type = 'button';
       info.setAttribute('aria-label', 'More about this Agent');
       info.setAttribute('aria-expanded', String(open));
-      const seen = markUpdate(info, d.profile, d.update);
+      const seen = markUpdate(info, d.profile, update);
       info.addEventListener('click', () => {
         seen();
         if (openNotes.has(d.id)) openNotes.delete(d.id); else openNotes.add(d.id);
@@ -567,7 +578,8 @@ function render() {
       if (!d.approved) actions.append(button('Approve', async () => { state = await api(`api/devices/${d.id}/approve`, {}); render(); }, 'primary'));
       if (d.approved && d.online) actions.append(...agentTools(d.profile, d.label, d.update, d.id));
       // One button, in one place: Pause while active, Resume while paused.
-      if (d.approved) {
+      // Pausing can't stop an Agent that reports over MQTT.
+      if (d.approved && (d.paused || !d.reporting_over_mqtt)) {
         actions.append(iconButton(d.paused ? 'resume' : 'pause', d.paused ? 'Resume' : 'Pause',
           async () => { state = await api(`api/devices/${d.id}/${d.paused ? 'resume' : 'pause'}`, {}); render(); },
           '', d.paused
@@ -772,6 +784,7 @@ function renderMqttAgents() {
     else if (a.status === 'online') notes.push('Not playing');
     notes.push(...updateNotes(a, a.status === 'online'));
     if (a.machine) notes.push(`Computer: ${a.machine}`);
+    if (a.paired) notes.push('Still paired with this Server, so it\'s also listed under Server above.');
     if (a.status === 'unknown') {
       notes.push('This Agent is too old to say whether it\'s running. Update it to see Online or Offline here.');
     }
@@ -804,15 +817,18 @@ function renderMqttAgents() {
     tr.append(el('td', a.status === 'online' ? 'Now' : a.seen_at ? ago(a.seen_at) : '—', 'hide-narrow muted'));
     const actions = el('td', null, 'actions');
     if (a.status === 'online') actions.append(...agentTools(a.profile, a.name, a, key));
-    if (a.status !== 'online') {
+    // A paired one is removed by revoking it, and can switch back by itself.
+    if (a.status !== 'online' && !a.paired) {
       actions.append(iconButton('remove', 'Remove', async () => {
         if (!await askRemove(a)) return;
         state = await api(`api/agents/${a.profile}/remove`, {}); render();
       }, 'danger', 'remove this Agent\'s sensor from Home Assistant.'));
     }
-    const move = button('Move to Server', async () => moveToServer(a));
-    move.title = 'Move to Server: fill in an invite for this Agent. It keeps its sensor, without needing your approval.';
-    actions.append(move);
+    if (!a.paired) {
+      const move = button('Move to Server', async () => moveToServer(a));
+      move.title = 'Move to Server: fill in an invite for this Agent. It keeps its sensor, without needing your approval.';
+      actions.append(move);
+    }
     tr.append(actions);
     tbody.append(tr);
     if (noteRow) tbody.append(noteRow);
