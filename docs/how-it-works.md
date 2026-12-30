@@ -6,4 +6,4 @@
 - If a device loses its connection, the Server marks it Offline, as the broker does for a directly connected Agent.
 - If you turn on **Public page**, visitors open Gaming Status's public page at the Server's address. The page is still built by Gaming Status in Home Assistant; the Server passes each request to Home Assistant on your network.
 
-See also [How It Fits Together](https://adamjthompson.github.io/Gaming-Status/getting-started/how-it-fits-together/), which shows all six Gaming Status projects.
+See also [How It Fits Together](https://adamjthompson.github.io/Gaming-Status/getting-started/how-it-fits-together/), which shows all the Gaming Status projects.
