@@ -2,7 +2,7 @@
 
 # Gaming Status Server
 
-A Home Assistant app that lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent) and [Gaming Status for Decky](https://github.com/adamjthompson/Gaming-Status-Decky) report games from outside your home network, through a tunnel such as Cloudflare Tunnel, even behind CGNAT. Devices connect with a one-time invite link instead of MQTT broker details, and [Gaming Status](https://github.com/adamjthompson/Gaming-Status) sees the same sensors as for an Agent at home. It can also serve Gaming Status's public page, so Home Assistant itself doesn't have to be reachable from the internet. And it can share players with friends who also run Gaming Status Server, both ways: yours appear in their Home Assistant, and theirs in yours (needs Gaming Status 2026.12.11 or later).
+A Home Assistant app that lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent) and [Gaming Status for Decky](https://adamjthompson.github.io/Gaming-Status-Agent/steam-deck/) report games from outside your home network, through a tunnel such as Cloudflare Tunnel, even behind CGNAT. Devices connect with a one-time invite link instead of MQTT broker details, and [Gaming Status](https://github.com/adamjthompson/Gaming-Status) sees the same sensors as for an Agent at home. It can also serve Gaming Status's public page, so Home Assistant itself doesn't have to be reachable from the internet. And it can share players with friends who also run Gaming Status Server, both ways: yours appear in their Home Assistant, and theirs in yours (needs Gaming Status 2026.12.11 or later).
 
 Devices need Gaming Status Agent 2026.12.5 or later, or Gaming Status for Decky 0.3.0 or later.
 
