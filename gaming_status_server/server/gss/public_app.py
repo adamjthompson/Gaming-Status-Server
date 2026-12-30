@@ -54,7 +54,7 @@ _PAIR_PAGE = """<!DOCTYPE html>
 <style>body{{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.5}}
 code{{font-size:1.4rem;letter-spacing:.1em}}</style></head>
 <body><h1>Gaming Status Server invite</h1>
-<p>This link connects Gaming Status Agent or Gaming Status for Decky to a Gaming Status Server.</p>
+<p>This link connects Gaming Status Agent to a Gaming Status Server.</p>
 <ol><li>Open Gaming Status Agent and choose <b>Connect to Gaming Status Server</b>.</li>
 <li>Paste this page's address, or enter the server address and the code <code>{code}</code>.</li></ol>
 <p>Invite codes work once and expire. If this one doesn't work, ask for a new one.</p>

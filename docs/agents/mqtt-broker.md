@@ -4,7 +4,7 @@ In the web UI, below [**Server**](server.md), **MQTT Broker** lists the Agents t
 
 - **Online**: the Agent is running.
 - **Offline**: the Agent has quit, or lost its connection to the broker.
-- **Unknown**: the Agent is too old to say whether it's running. It needs Gaming Status Agent 2026.12.8 or later (Windows 1.7.3, Linux 1.4.3) or Gaming Status for Decky 0.3.3 or later, which add an `Agent Status` attribute to the sensor. A game it's playing still shows behind the ⓘ.
+- **Unknown**: the Agent is too old to say whether it's running. It needs Gaming Status Agent 2026.12.8 or later (Windows 1.7.3, Linux 1.4.3) or its Steam Deck plugin 0.3.3 or later, which add an `Agent Status` attribute to the sensor. A game it's playing still shows behind the ⓘ.
 
 **Last seen** is **Now** while the Agent is online, and otherwise when the Server last saw it change. The broker doesn't keep that time, so it shows **—** for an Agent that hasn't changed since the Server started. Select the ⓘ next to the status to open a line below the Agent with more about it: what it's playing (or **Not playing**), an available update, and the computer's name.
 
