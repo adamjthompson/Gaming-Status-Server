@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+Computers that switch from the Server back to your MQTT broker now show up where you'd expect. There's nothing to change in your settings, and Agents and friends' Servers don't need an update.
+
+- **A paired computer that switches to MQTT is listed under MQTT Broker** automatically, with its real status and its **Diagnostics** and **Install update** buttons. It stays there while it's turned off. Before, it looked Offline, and was listed there only after you revoked it.
+- **Using MQTT** is its new status under **Server**, instead of **Offline**. It's still paired, so it can switch back without a new invite. See [Switching between the Server and MQTT](https://adamjthompson.github.io/Gaming-Status-Server/agents/server/#switching-between-the-server-and-mqtt).
+- **Revoking a computer that uses MQTT keeps its sensor** unless you choose to remove it. Before, removing the sensor could already be selected.
+- **Needs a recent Agent:** Windows 1.7.3, Linux 1.4.3, or the Steam Deck plugin 0.3.3, or later. Older ones still show Offline under **Server**.
+- **The Steam Deck plugin is now part of Gaming Status Agent,** so the web UI and messages no longer call it Gaming Status for Decky.
+
 ## 1.0.0
 
 Gaming Status Server is now 1.0. Updating works the same as before, and nothing you've set up stops working.
