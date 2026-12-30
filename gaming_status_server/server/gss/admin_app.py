@@ -52,7 +52,7 @@ _DIAGNOSTICS_ERRORS = {
             "Try again in a moment.",
 }
 _NO_ANSWER = ("No answer. The Agent may be older than Gaming Status Agent 2026.12.9 (Windows 1.7.4, "
-              "Linux 1.4.4) or Gaming Status for Decky 0.3.4, or it may have just disconnected.")
+              "Linux 1.4.4) or its Steam Deck plugin 0.3.4, or it may have just disconnected.")
 
 _CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "

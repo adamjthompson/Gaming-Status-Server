@@ -1,8 +1,8 @@
 # Gaming Status Server
 
-Gaming Status Server lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent) and [Gaming Status for Decky](https://adamjthompson.github.io/Gaming-Status-Agent/steam-deck/) report games from outside your home network: a laptop on the road, a Steam Deck at a friend's house, or a friend's PC in another city. It works even when your internet provider gives you no public address (CGNAT). It can also serve Gaming Status's [public page](https://adamjthompson.github.io/Gaming-Status-Server/public-page/), so Home Assistant itself never has to be reachable from the internet.
+Gaming Status Server lets [Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent), including its [Steam Deck plugin](https://adamjthompson.github.io/Gaming-Status-Agent/steam-deck/), report games from outside your home network: a laptop on the road, a Steam Deck at a friend's house, or a friend's PC in another city. It works even when your internet provider gives you no public address (CGNAT). It can also serve Gaming Status's [public page](https://adamjthompson.github.io/Gaming-Status-Server/public-page/), so Home Assistant itself never has to be reachable from the internet.
 
-Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0) or Gaming Status for Decky 0.3.0 or later.
+Devices need Gaming Status Agent 2026.12.5 or later (Windows 1.7.0, Linux 1.4.0) or its Steam Deck plugin 0.3.0 or later.
 
 **Full documentation, with screenshots, is at [adamjthompson.github.io/Gaming-Status-Server](https://adamjthompson.github.io/Gaming-Status-Server/).**
 
