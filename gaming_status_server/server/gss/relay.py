@@ -194,6 +194,7 @@ class Relay:
                 return ws
 
             self._store.seen(device.id, self._clock(), hello.get("agent"), hello.get("version"))
+            self._store.set_over_mqtt(device.id, False)
             last_seen = self._clock()
             _LOG.info("%s connected (%s)", device.label, device.profile)
             await ws.send_json({

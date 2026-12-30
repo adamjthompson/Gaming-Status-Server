@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS devices (
     paused_at   REAL,
     player      TEXT,
     new_player  INTEGER NOT NULL DEFAULT 0,
-    assign_pending INTEGER NOT NULL DEFAULT 0
+    assign_pending INTEGER NOT NULL DEFAULT 0,
+    over_mqtt   INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS retained (
     device_id   TEXT NOT NULL,
@@ -107,6 +108,7 @@ _ADDED_COLUMNS = (
     ("devices", "new_player", "INTEGER NOT NULL DEFAULT 0"),
     ("devices", "assign_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("devices", "clear_pending", "INTEGER NOT NULL DEFAULT 0"),
+    ("devices", "over_mqtt", "INTEGER NOT NULL DEFAULT 0"),
     ("friend_topics", "digest", "TEXT"),
     ("friend_topics", "size", "INTEGER NOT NULL DEFAULT 0"),
     # The images a friend's sensor uses, by hash, separated by spaces. NULL:
@@ -174,6 +176,8 @@ class Device:
     revoked_at: float | None = None
     # The Gaming Status player its invite named, if any.
     player: str | None = None
+    # It last reported straight to the broker, not through the Server.
+    over_mqtt: bool = False
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,12 @@ class Store:
                 "UPDATE devices SET agent = ?, version = ? WHERE id = ?",
                 (_clip(agent, MAX_FIELD), _clip(version, MAX_FIELD), device_id),
             )
+
+    def set_over_mqtt(self, device_id: str, over_mqtt: bool) -> None:
+        """Remember how a device last reported, so one that moved to the
+        broker is still listed there while it's turned off."""
+        self._db.execute("UPDATE devices SET over_mqtt = ? WHERE id = ? AND over_mqtt != ?",
+                         (int(over_mqtt), device_id, int(over_mqtt)))
 
     def rename(self, device_id: str, label: str) -> bool:
         label = _clip(label, MAX_LABEL)
@@ -979,4 +989,5 @@ class Store:
             paused=row["paused_at"] is not None,
             revoked_at=row["revoked_at"],
             player=row["player"],
+            over_mqtt=bool(row["over_mqtt"]),
         )

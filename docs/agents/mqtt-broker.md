@@ -12,6 +12,6 @@ In the web UI, below [**Server**](server.md), **MQTT Broker** lists the Agents t
 
 **Remove** (the trash icon) appears for an Agent that isn't online. Use it for a sensor that's no longer used, such as one from a computer you've replaced. Gaming Status 2026.12.11 or later takes the sensor off its player and keeps the player's play history. Then the Server removes the sensor, its update entity, and its Ubisoft data from your broker, and so from Home Assistant. If that Agent runs again, its sensor comes back. To stop it reporting for good, uninstall it on that computer.
 
-A paired device that's Offline under **Server** but **Online** on the broker is reporting over MQTT instead of through this Server. The ⓘ next to its status says so.
+A computer that's paired with the Server but now reports over MQTT is listed here too, and shows **Using MQTT** under **Server**. The ⓘ next to its status says it's still paired. It has no **Move to Server** or **Remove** button: it can go back to the Server without a new invite, and to remove it you'd revoke it under **Server** first. See [Switching between the Server and MQTT](server.md#switching-between-the-server-and-mqtt). This needs an Agent new enough to show **Online** here.
 
 ![The MQTT Broker list, with one Agent's details open](../images/mqtt-agents.png)

@@ -192,6 +192,7 @@ async def test_status_lists_mqtt_agents(aiohttp_client, tmp_path, broker, store,
     agents.message("homeassistant/sensor/gsa_sam/state", state(), False)
     status = await (await client.get("/api/status")).json()
     assert status["devices"][0]["reporting_over_mqtt"] is True
+    assert [(a["profile"], a["paired"]) for a in status["mqtt_agents"]] == [("bob", False), ("sam", True)]
 
     # Once revoked, Sam's sensor is listed with the others.
     store.revoke(sam.id, clock())
@@ -204,3 +205,55 @@ async def test_status_without_the_link(aiohttp_client, tmp_path, store, relay, c
     client = await aiohttp_client(create_admin_app(make_settings(tmp_path), store, relay, clock))
     status = await (await client.get("/api/status")).json()
     assert status["mqtt_agents"] is None and status["broker_connected"] is None
+
+
+@pytest.fixture
+def sam(store, clock):
+    _, code = store.create_invite("Sam", 24, clock())
+    device, _ = store.redeem(code, {"name": "Sam", "profile": "sam"}, False, clock())
+    store.seen(device.id, clock())
+    return device
+
+
+def report(agents, status):
+    agents.message("homeassistant/sensor/gsa_sam/config", config("Sam"), True)
+    agents.message("homeassistant/sensor/gsa_sam/state", state(status=status), False)
+
+
+def over_mqtt(agents, store, device, online=False):
+    return agents.over_mqtt(store.get_device(device.id), online)
+
+
+def test_a_device_on_mqtt_stays_there_while_turned_off(agents, store, relay, clock, sam):
+    report(agents, "Running")
+    clock.now += 60
+    agents.remember(store, relay)
+    report(agents, "Stopped")
+    assert over_mqtt(agents, store, sam)
+    # Also after the Server restarts, once the broker has sent its messages again.
+    again = MqttAgents(clock)
+    assert not over_mqtt(again, store, sam)
+    report(again, "Stopped")
+    assert over_mqtt(again, store, sam)
+
+
+def test_a_device_that_just_disconnected_isnt_on_mqtt(agents, store, relay, clock, sam):
+    # Its last "Running" is still on its way back from the broker.
+    report(agents, "Running")
+    clock.now += 1
+    agents.remember(store, relay)
+    report(agents, "Stopped")
+    assert not over_mqtt(agents, store, sam)
+
+
+def test_a_connected_device_isnt_on_mqtt(agents, store, sam):
+    report(agents, "Running")
+    store.set_over_mqtt(sam.id, True)
+    assert not over_mqtt(agents, store, sam, online=True)
+
+
+def test_a_device_whose_sensor_was_removed_isnt_on_mqtt(agents, store, sam):
+    store.set_over_mqtt(sam.id, True)
+    report(agents, "Stopped")
+    agents.forget("sam")
+    assert not over_mqtt(agents, store, sam)

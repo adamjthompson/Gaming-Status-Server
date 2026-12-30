@@ -25,9 +25,13 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from typing import Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from .jsonutil import load_json
+
+if TYPE_CHECKING:
+    from .relay import Relay
+    from .store import Device, Store
 
 # MQTT has no prefix wildcards, so these also bring other integrations'
 # messages, which are dropped by topic before anything is parsed.
@@ -47,6 +51,11 @@ MAX_CONFIG = 16 * 1024
 MAX_STATE = 64 * 1024
 MAX_TEXT = 100
 MAX_GAME = 200
+
+# How long a paired device must have been disconnected before a running sensor
+# counts as reporting over MQTT: its last messages through the Server can
+# still be on their way back from the broker.
+SETTLE_SECONDS = 10
 
 
 def _text(value: object, limit: int = MAX_TEXT) -> str | None:
@@ -243,7 +252,30 @@ class MqttAgents:
 
     def as_json(self, exclude: Iterable[str] = ()) -> list[dict]:
         """The Agents Home Assistant has a sensor for, apart from the
-        profiles in exclude (the Server's own devices), by name."""
+        profiles in exclude (devices that report through the Server), by
+        name."""
         skip = set(exclude)
         shown = [a for a in self._agents.values() if a.has_config and a.profile not in skip]
         return [a.as_json() for a in sorted(shown, key=lambda a: ((a.name or a.profile).lower(), a.profile))]
+
+    def over_mqtt(self, device: Device, online: bool) -> bool:
+        """Whether a paired device reports to the broker directly, as after
+        choosing its MQTT broker again in the Agent. Its pairing is kept.
+
+        online: it's connected to the Server. A device that isn't, but whose
+        sensor says it's running, must be on the broker: the Server marks a
+        sensor stopped when its device disconnects. One that's turned off
+        counts as it last did (see remember()).
+        """
+        record = self._agents.get(device.profile)
+        if device.revoked or online or record is None or not record.has_config:
+            return False
+        return device.over_mqtt or record.status() == "online"
+
+    def remember(self, store: Store, relay: Relay) -> None:
+        """Save which paired devices report over MQTT right now. Run every
+        so often; connecting to the Server again clears it (relay.py)."""
+        for device in store.devices():
+            settled = device.last_seen is None or self._clock() - device.last_seen >= SETTLE_SECONDS
+            if settled and not device.over_mqtt and self.over_mqtt(device, relay.online(device.id)):
+                store.set_over_mqtt(device.id, True)
