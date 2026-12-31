@@ -117,3 +117,35 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.licenses=MIT
+
+  # A GitHub release for each version, with its changelog entry as the notes.
+  # Home Assistant doesn't use it: updates come from config.yaml's version.
+  release:
+    name: Publish the release
+    needs: build
+    if: github.repository == 'adamjthompson/Gaming-Status-Server' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, to find the commit to tag.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create the release if this version has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep '^version:' gaming_status_server/config.yaml | sed 's/version: *"//' | sed 's/"//')
+          test -n "$VERSION"
+          if gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | grep -qxF "$VERSION"; then
+            echo "::notice::$VERSION already has a release."
+            exit 0
+          fi
+          python3 scripts/changelog_entry.py "$VERSION" > "$RUNNER_TEMP/notes.md"
+          # The last change to the app: what the version's images were built from.
+          COMMIT=$(git log --first-parent -1 --format=%H -- gaming_status_server)
+          gh release create "$VERSION" --target "$COMMIT" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
