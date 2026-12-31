@@ -184,7 +184,7 @@ class Relay:
         try:
             # A fresh client ID per connection: reusing one would make the
             # broker drop a replaced connection uncleanly and publish its will.
-            broker = self._broker.session(f"gss-{device.id[:8]}-{secrets.token_hex(4)}", will)
+            broker = self._broker.session(f"gss-{device.id[:8]}-{secrets.token_hex(4)}", will, device.label)
             try:
                 await broker.start()
             except Exception as err:  # noqa: BLE001 - any broker failure means "try again later"

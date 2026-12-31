@@ -1,11 +1,14 @@
 """0.2.1: limits on connections that aren't identified yet, and which header
-gives a visitor's address behind a tunnel or proxy."""
+gives a visitor's address behind a tunnel or proxy. Later: how many messages
+can wait for a device."""
 
 import aiohttp
+import paho.mqtt.client as paho
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
-from gss.config import ConfigError, load_settings
+from gss.broker import MAX_WAITING, MqttSession
+from gss.config import ConfigError, MqttSettings, load_settings
 from gss.public_app import client_address, create_public_app
 from gss.ratelimit import FailureLimiter, PendingLimiter
 from gss.relay import Relay
@@ -112,3 +115,55 @@ async def test_proxy_header_setting(tmp_path):
     assert (await load_settings({**env, "PROXY_HEADER": "none"})).proxy_header == "none"
     with pytest.raises(ConfigError):
         await load_settings({**env, "PROXY_HEADER": "trust-everyone"})
+
+
+# --- messages waiting for a device --------------------------------------------
+
+def deliver(session: MqttSession, start: int, count: int) -> None:
+    """Hand the MQTT library numbered messages, as if from the broker."""
+    for number in range(start, start + count):
+        message = paho.MQTTMessage(topic=b"homeassistant/update/gsa_pc/install")
+        message.payload = str(number).encode()
+        session._client._on_message(None, None, message)
+
+
+async def read(session: MqttSession, count: int) -> list[int]:
+    got: list[int] = []
+    async for _topic, payload, _retain in session.messages():
+        got.append(int(payload))
+        if len(got) == count:
+            break
+    return got
+
+
+async def test_unread_messages_are_limited_for_a_device(caplog):
+    """A device that sends itself messages and never reads them can't fill
+    the Server's memory, or its log."""
+    session = MqttSession(MqttSettings(host="localhost"), "gss-test", None, "Living Room PC")
+    deliver(session, 0, 1_000)
+    assert len(session._client.messages) == MAX_WAITING
+    assert [r.getMessage() for r in caplog.records] == [
+        "Living Room PC isn't reading its messages, so new ones for it are being dropped"]
+    # The oldest are kept, in order, and new ones arrive once it catches up.
+    assert await read(session, MAX_WAITING) == list(range(MAX_WAITING))
+    deliver(session, 2_000, 3)
+    assert await read(session, 3) == [2_000, 2_001, 2_002]
+
+
+async def test_the_servers_own_connection_has_no_limit(caplog):
+    """The broker sends it thousands of stored messages when it connects."""
+    session = MqttSession(MqttSettings(host="localhost"), "gss-server-test", None)
+    deliver(session, 0, 5_000)
+    assert await read(session, 5_000) == list(range(5_000))
+    assert not caplog.records
+
+
+async def test_a_devices_connection_is_limited(limited, store, broker, clock):
+    client, _relay = limited
+    _, code = store.create_invite("Bob", 24, clock())
+    resp = await client.post("/api/v1/pair", json={"code": code, "device": {"profile": "bob"}})
+    ws = await client.ws_connect("/api/v1/agent")
+    await ws.send_json({**HELLO, "token": (await resp.json())["token"]})
+    assert (await ws.receive_json())["type"] == "welcome"
+    assert broker.sessions[-1].device == "Bob"
+    await ws.close()
