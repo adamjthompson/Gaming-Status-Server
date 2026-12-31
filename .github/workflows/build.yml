@@ -131,8 +131,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The whole history, to find the commit to tag.
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Create the release if this version has none
@@ -146,6 +144,6 @@ jobs:
             exit 0
           fi
           python3 scripts/changelog_entry.py "$VERSION" > "$RUNNER_TEMP/notes.md"
-          # The last change to the app: what the version's images were built from.
-          COMMIT=$(git log --first-parent -1 --format=%H -- gaming_status_server)
-          gh release create "$VERSION" --target "$COMMIT" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          # Tags the commit this run is for. GitHub refuses an older one whose
+          # workflow files differ from main's: the token can't change workflows.
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
