@@ -88,6 +88,7 @@ def test_update_config_needs_its_own_ids():
 @pytest.mark.parametrize("changes", [
     {"entity_picture": "https://tracker.example/pixel.png"},
     {"ent_pic": "https://tracker.example/pixel.png"},
+    {"entity_picture_local": "https://tracker.example/pixel.png"},
     {"release_url": "https://evil.example/"},
     {"device": {"identifiers": ["gsa_client_steam"], "configuration_url": "https://evil.example/"}},
     {"device": {"identifiers": ["gsa_client_steam"], "cu": "https://evil.example/"}},
@@ -127,10 +128,11 @@ def test_update_state_must_be_json():
     assert check_publish("steam", UPDATE_STATE, b"") is None  # removing it is fine
 
 
-def test_sensor_state_cant_set_a_picture():
+@pytest.mark.parametrize("key", ["entity_picture", "entity_picture_local", "Entity_Picture_Local"])
+def test_sensor_state_cant_set_a_picture(key):
     good = {"Game Title": "Hades", "Launcher": "Steam", "Profile Name": "steam", "Machine": "PC", "OS": "Windows"}
     assert check_publish("steam", SENSOR_STATE, json.dumps(good).encode()) is None
-    bad = dict(good, entity_picture="https://tracker.example/pixel.png")
+    bad = {**good, key: "https://tracker.example/pixel.png"}
     assert check_publish("steam", SENSOR_STATE, json.dumps(bad).encode())
 
 

@@ -55,6 +55,8 @@ async def test_announces_itself(link, broker):
     assert published(broker, STATE_TOPIC)[-1]["waiting"] == []
     assert PLAYERS_TOPIC in broker.sessions[-1].subscriptions
     assert broker.sessions[-1].will.topic == AVAILABILITY_TOPIC
+    # Never limited: friends' players and art arrive all at once.
+    assert broker.sessions[-1].device is None
 
 
 async def test_lists_devices_waiting_for_approval(link, broker, store, clock):

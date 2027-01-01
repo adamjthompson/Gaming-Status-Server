@@ -35,8 +35,8 @@ MAX_LIBRARY = 1024 * 1024
 # another site who opened the dashboard. The agents don't send any of them,
 # except the update entity's release_url, which must be an Agent release or,
 # from the Steam Deck plugin 0.3.4 to 0.4.0, a release in its old repo.
-_LINK_KEYS = {"entity_picture", "ent_pic", "configuration_url", "cu", "release_url", "rel_u",
-              "via_device", "via_device_id"}
+_LINK_KEYS = {"entity_picture", "ent_pic", "entity_picture_local", "configuration_url", "cu",
+              "release_url", "rel_u", "via_device", "via_device_id"}
 RELEASE_URL_PREFIXES = (
     "https://github.com/adamjthompson/Gaming-Status-Agent/",
     "https://github.com/adamjthompson/Gaming-Status-Decky/",
@@ -161,7 +161,7 @@ def _json_object(payload: bytes) -> dict | None:
 
 def _check_sensor_state(payload: bytes) -> str | None:
     # The sensor's attributes come from this JSON, and Home Assistant shows an
-    # entity_picture attribute as the entity's picture.
+    # entity_picture_local or entity_picture attribute as the entity's picture.
     state = _json_object(payload)
     if state is not None and any(str(key).lower() in _LINK_KEYS for key in state):
         return "The state can't set a picture or a link."

@@ -12,10 +12,11 @@ from gss.store import Store
 
 
 class FakeSession:
-    def __init__(self, broker: "FakeBroker", client_id: str, will: Will | None):
+    def __init__(self, broker: "FakeBroker", client_id: str, will: Will | None, device: str | None = None):
         self.broker = broker
         self.client_id = client_id
         self.will = will
+        self.device = device
         self.subscriptions: set[str] = set()
         self.inbox: asyncio.Queue = asyncio.Queue()
         self.closed_with: bool | None = None
@@ -52,8 +53,8 @@ class FakeBroker:
         # Profiles whose sensor Home Assistant already has.
         self.existing_sensors: set[str] = set()
 
-    def session(self, client_id, will):
-        return FakeSession(self, client_id, will)
+    def session(self, client_id, will, device=None):
+        return FakeSession(self, client_id, will, device)
 
     async def sensor_exists(self, profile: str) -> bool:
         return self.down or profile in self.existing_sensors
